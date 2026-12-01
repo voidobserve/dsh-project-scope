@@ -57,7 +57,12 @@ function nextSlot(initial) {
 
 const React = {
   createElement(type, props, ...children) {
-    return { type, props: props || {}, children }
+    const node = { type, props: props || {}, children }
+    // The row menu measures its anchor through refs; hand the stub a fake box.
+    if (node.props.ref && typeof node.props.ref === 'object') {
+      node.props.ref.current = { getBoundingClientRect: () => ({ top: 0, bottom: 32, left: 0, right: 240, width: 240, height: 32 }) }
+    }
+    return node
   },
   useReducer(reducer, initial) {
     const index = nextSlot(initial)
@@ -288,9 +293,23 @@ function findBy(tree, predicate) {
   return found
 }
 
+function findAll(tree, predicate) {
+  const out = []
+  walkNode(tree, (node) => {
+    if (node.props && predicate(node)) out.push(node)
+  })
+  return out
+}
+
+const fakeRect = () => ({ top: 0, bottom: 32, left: 0, right: 240, width: 240, height: 32 })
+
 function clickNode(node, label) {
   if (!node || !node.props || typeof node.props.onClick !== 'function') throw new Error('no clickable node: ' + label)
-  node.props.onClick({ stopPropagation() {}, preventDefault() {} })
+  node.props.onClick({
+    stopPropagation() {},
+    preventDefault() {},
+    currentTarget: { getBoundingClientRect: fakeRect },
+  })
 }
 
 function hasClass(node, name) {
@@ -457,6 +476,38 @@ check('opens the assignment panel and lists members', () => {
   if (member === null) throw new Error('member paths missing from the assignment panel')
   const mergeButton = findBy(tree, (node) => hasClass(node, 'psx-merge'))
   if (mergeButton === null) throw new Error('merge action missing from the assignment panel')
+})
+
+check('moves a session into another project', () => {
+  storage.clear()
+  const app = mount(makeServices())
+  const row = findBy(app.renderTree(), (node) => hasClass(node, 'psx-row') && node.props.title === 'root session')
+  if (row === null) throw new Error('session row not found')
+  const actions = findAll(row, (node) => hasClass(node, 'psx-icon-btn'))
+  clickNode(actions[actions.length - 1], 'more actions')
+  const assign = findBy(app.renderTree(), (node) => hasClass(node, 'psx-menu-item') && collectText(node).join('') === 'scopeSessionAssign')
+  clickNode(assign, 'assign entry')
+  const target = findBy(app.renderTree(), (node) => hasClass(node, 'psx-menu-item') && collectText(node).join('').includes('other'))
+  if (target === null) throw new Error('target project missing from the session picker')
+  clickNode(target, 'target project')
+  const text = collectText(app.renderTree()).join(' | ')
+  if (!text.includes('root session')) throw new Error('session did not follow the assignment: ' + text.slice(-300))
+})
+
+check('renames a project from the assignment panel', () => {
+  storage.clear()
+  const app = mount(makeServices())
+  clickNode(findBy(app.renderTree(), (node) => hasClass(node, 'psx-switcher')), 'switcher')
+  clickNode(findBy(app.renderTree(), (node) => hasClass(node, 'psx-menu-row') && collectText(node).join('').includes('scopeTitle')), 'assignment entry')
+  const pencil = findBy(app.renderTree(), (node) => hasClass(node, 'psx-icon-btn') && String(node.props.title || '') === 'scopeRename')
+  clickNode(pencil, 'rename project')
+  const input = findBy(app.renderTree(), (node) => node.type === 'input' && String(node.props['aria-label'] || '') === 'scopeRename')
+  if (input === null) throw new Error('rename input did not open')
+  input.props.onChange({ target: { value: '我的工程' } })
+  const save = findBy(app.renderTree(), (node) => node.type === 'button' && collectText(node).join('') === 'save')
+  clickNode(save, 'save project name')
+  const text = collectText(app.renderTree()).join(' | ')
+  if (!text.includes('我的工程')) throw new Error('project title did not change: ' + text.slice(-300))
 })
 
 if (failures.length > 0) {

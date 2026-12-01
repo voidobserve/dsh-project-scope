@@ -15,7 +15,7 @@
 | 切换工程 | 直接打开该工程最近一条非空会话；一条会话都没有就切到该工程，停在空白新会话上 |
 | 会话列表 | 只列当前工程的会话：固定的在最前（按固定顺序），其余按最近活动倒序；已归档的排到末尾且默认隐藏 |
 | 状态 | 运行中显示转圈；等待批准 / 计划待审 / 等待回答黄点；已完成未查看蓝点 |
-| 行操作 | 悬停第一颗按钮固定 / 取消固定；`...` 菜单里重命名（回车保存、Esc 取消）、分叉会话、复制会话 ID、归档（隐藏） |
+| 行操作 | 悬停第一颗按钮固定 / 取消固定；`...` 菜单里重命名（回车保存、Esc 取消）、分叉会话、复制会话 ID、归到工程…、归档（隐藏） |
 | 底部 | 「新建会话」；「显示已归档」开关，打开后归档行右侧出现取消归档按钮；「工程归属…」打开分组管理面板 |
 | 跟随 | 从侧边栏之外打开的会话（资源管理器右键、分叉、快捷键）会把侧边栏切到它所属的工程，列表不会停在用户已经离开的工程上 |
 
@@ -40,11 +40,14 @@
 
 | 操作 | 效果 |
 | --- | --- |
+| 铅笔图标 | 重命名这个工程（清空则回到目录名） |
 | 「并入…」 | 把这个工程的所有成员目录并到另一个工程 |
 | 「移出」 | 把某个成员目录拆回独立工程（只对非根目录的成员显示） |
 | 「恢复自动分类」 | 清掉所有手动调整，回到上面 4 条规则 |
 
-改动立刻生效，并写进 `localStorage` 的 `dsh-project-scope:project-rules`（只存覆盖项，没动过的目录继续跟规则走）。
+单条会话也能改：会话行 `...` →「归到工程…」，把它挪到任意工程（包括和目录完全无关的工程）；挪过之后菜单里多一条「跟随所在目录」用来撤销。
+
+改动立刻生效，写进 `localStorage`：`dsh-project-scope:project-rules`（目录归属）、`dsh-project-scope:project-titles`（工程名）、`dsh-project-scope:session-rules`（单条会话归属）。都只存覆盖项，没动过的继续按规则走。
 
 ## 状态
 
@@ -84,7 +87,7 @@ dsh plugin --profile desktop add github:voidobserve/dsh-project-scope
 - 数据来自 Client 服务的 `sessions` / `workspaces`，它们的 `list` 是快照 store（`getSnapshot()` + `subscribe(fn)`）。
 - 操作走 `uiWorkspace.openSession / openWorkspace / pinSession / unpinSession / archiveSession / unarchiveSession / forkSession`；重命名走 `sessions.using(id, ...).binding.session.rename(title)`。
 - 状态依赖可选的 `useSessionStatus`：拿不到时就退化成没有状态点的列表，而不是整块报错。
-- 本地状态：`dsh-project-scope:selected-workspace`、`dsh-project-scope:favorites`、`dsh-project-scope:project-rules`（只存与猜测不同的归属）。
+- 本地状态：`dsh-project-scope:selected-workspace`、`dsh-project-scope:favorites`、`dsh-project-scope:project-rules`、`dsh-project-scope:project-titles`、`dsh-project-scope:session-rules`。
 
 ```
 index.js                宿主侧占位行
@@ -105,7 +108,7 @@ test/render-smoke.mjs   离线渲染 smoke
 node test/render-smoke.mjs
 ```
 
-用 React stub + 假的 `sessions` / `workspaces` 服务把面板渲染一遍，每个场景打一条 PASS。覆盖：正常有会话、会话数据缺失、跟随打开的会话、归档后仍留在原工程、默认工作区排最前、没有任何工作区、缺可选 section scroller、缺可选状态 hook；分组另有 5 个场景：`code` 树并入、`project-*` 并入、容器目录不吞并子工程、手动规则合并、手动规则拆出，以及工程归属面板能打开并列出成员。
+用 React stub + 假的 `sessions` / `workspaces` 服务把面板渲染一遍，每个场景打一条 PASS。覆盖：正常有会话、会话数据缺失、跟随打开的会话、归档后仍留在原工程、默认工作区排最前、没有任何工作区、缺可选 section scroller、缺可选状态 hook；分组另有 7 个场景：`code` 树并入、`project-*` 并入、容器目录不吞并子工程、手动规则合并、手动规则拆出、单条会话改归属、工程重命名，以及归属面板能打开并列出成员。
 
 没有构建步骤：`client.js` 就是浏览器直接执行的文件，改完刷新页面即可；语法用 `node --check client.js` 也能过。
 

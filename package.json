@@ -1,6 +1,6 @@
 {
   "name": "dsh-project-scope",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "把 DeepSeek Harness 的侧边栏改成单工程视图：顶部是工程切换器，下面只列当前工程的会话。",
   "author": "voidobserve",
   "repository": {
