@@ -1009,6 +1009,10 @@ window.__ModuleLoader__.load({
         const next = { ...sessionRules }
         delete next[sessionId]
         commitSessionRules(next)
+        // Move the view with the session; otherwise the row just disappears from
+        // the project it was assigned to and the action looks like a no-op.
+        const host = workspaces.find((workspace) => (workspace.sessionIds || []).indexOf(sessionId) !== -1)
+        if (host) setSelectedId(resolveRoot(host.path, rules).toLowerCase())
       }
 
       // Hand the project root to the desktop: reveal first (file manager), then
@@ -1680,7 +1684,7 @@ window.__ModuleLoader__.load({
       // service degrades the panel instead of silently skipping apply entirely.
       inject: ['slots', 'locale'],
       apply(ctx) {
-        console.info('[project-scope] applying 0.7.0')
+        console.info('[project-scope] applying 0.7.1')
         ctx.effect(() => ctx.locale.register(NS, { en, zh }), 'project-scope: dictionaries')
         ctx.slots.inject('sidebar.workspaces', () => {
           try {

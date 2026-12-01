@@ -603,6 +603,31 @@ await acheck('removes a project registration without deleting anything', async (
   if (deleted.length !== 2) throw new Error('expected both member workspaces removed, got ' + JSON.stringify(deleted))
 })
 
+check('follows the folder again after clearing a session assignment', () => {
+  storage.clear()
+  const app = mount(makeServices())
+  // assign s1 to the "other" project
+  let row = findBy(app.renderTree(), (node) => hasClass(node, 'psx-row') && node.props.title === 'root session')
+  let actions = findAll(row, (node) => hasClass(node, 'psx-icon-btn'))
+  clickNode(actions[actions.length - 1], 'more actions')
+  clickNode(findBy(app.renderTree(), (node) => hasClass(node, 'psx-menu-item') && collectText(node).join('') === 'scopeSessionAssign'), 'assign')
+  clickNode(findBy(app.renderTree(), (node) => hasClass(node, 'psx-menu-item') && collectText(node).join('').includes('other')), 'target project')
+  const afterAssign = collectText(app.renderTree()).join(' | ')
+  if (!afterAssign.includes('other session') || !afterAssign.includes('root session')) {
+    throw new Error('assignment did not move the session: ' + afterAssign.slice(-200))
+  }
+  // clear it again: the row menu should now offer "follow its folder"
+  row = findBy(app.renderTree(), (node) => hasClass(node, 'psx-row') && node.props.title === 'root session')
+  actions = findAll(row, (node) => hasClass(node, 'psx-icon-btn'))
+  clickNode(actions[actions.length - 1], 'more actions')
+  const follow = findBy(app.renderTree(), (node) => hasClass(node, 'psx-menu-item') && collectText(node).join('') === 'scopeSessionFollow')
+  if (follow === null) throw new Error('follow item missing after an assignment')
+  clickNode(follow, 'follow folder')
+  const afterClear = collectText(app.renderTree()).join(' | ')
+  if (afterClear.includes('other session')) throw new Error('stayed on the assigned project: ' + afterClear.slice(-200))
+  if (!afterClear.includes('root session')) throw new Error('did not follow the session back to its folder')
+})
+
 if (failures.length > 0) {
   console.error('\n' + failures.length + ' scenario(s) failed:')
   for (const failure of failures) console.error('  - ' + failure)
