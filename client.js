@@ -168,6 +168,8 @@ window.__ModuleLoader__.load({
       scopeResetConfirm: 'Reset to automatic grouping? Manual assignments will be cleared.',
       scopeEmpty: 'No project yet.',
       scopeRename: 'Rename project',
+      scopeRenameHint: 'Double-click to rename',
+      scopeResetTitle: 'Use folder name',
       scopeSessionAssign: 'Move to project…',
       scopeSessionFollow: 'Follow its folder',
       scopeSessionPick: 'Move this session to which project?',
@@ -215,6 +217,8 @@ window.__ModuleLoader__.load({
       scopeResetConfirm: '恢复自动分类？手动调整的归属会清空。',
       scopeEmpty: '还没有工程。',
       scopeRename: '重命名工程',
+      scopeRenameHint: '双击重命名',
+      scopeResetTitle: '恢复目录名',
       scopeSessionAssign: '归到工程…',
       scopeSessionFollow: '跟随所在目录',
       scopeSessionPick: '把这个会话归到哪个工程？',
@@ -466,6 +470,9 @@ window.__ModuleLoader__.load({
 .psx-scope-member { display: flex; align-items: center; gap: 6px; height: 26px; padding-inline-start: 22px; padding-inline-end: 6px; }
 .psx-scope-path { flex: 1; min-width: 0; font-size: 12px; color: var(--dsw-alias-label-tertiary, #8b98a9); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .psx-merge { height: 24px; padding: 0 6px; }
+.psx-header-input { flex: 1; min-width: 0; height: 26px; margin: 0 2px; padding: 0 6px; box-sizing: border-box; border: 0.5px solid var(--dsw-alias-border-l4, rgba(255,255,255,0.18)); border-radius: var(--dsw-radius-sm, 6px); background: transparent; color: var(--dsw-alias-label-primary, #e6edf3); font: inherit; font-size: 13px; }
+.psx-manage { flex: none; margin-right: 2px; }
+.psx-projectmenu { position: absolute; z-index: 65; top: 34px; right: 4px; min-width: 170px; padding: 4px; box-sizing: border-box; display: flex; flex-direction: column; border: 0; border-radius: var(--dsw-radius-lg, 10px); background: var(--dsw-specific-menu, #1b2330); box-shadow: var(--dsw-elevation-prominent, 0 12px 28px rgba(0,0,0,0.38)); --dsw-elevation-stroke-color: var(--dsw-alias-border-l1, rgba(255,255,255,0.1)); }
 `
 
     // ------------------------------------------------------------- component
@@ -534,6 +541,8 @@ window.__ModuleLoader__.load({
       const [titles, setTitles] = React.useState(loadTitles)
       const [sessionRules, setSessionRules] = React.useState(loadSessionRules)
       const [editing, setEditing] = React.useState(null)
+      const [projectMenu, setProjectMenu] = React.useState(false)
+      const [renamingHeader, setRenamingHeader] = React.useState(false)
       const [renamingProject, setRenamingProject] = React.useState(null)
       const [projectDraft, setProjectDraft] = React.useState('')
       const rootRef = React.useRef(null)
@@ -569,18 +578,21 @@ window.__ModuleLoader__.load({
       }, [])
 
       React.useEffect(() => {
-        if (!menuOpen && rowMenu === null && editing === null) return undefined
+        if (!menuOpen && rowMenu === null && editing === null && !projectMenu) return undefined
         const close = (event) => {
           if (rootRef.current && !rootRef.current.contains(event.target)) {
             setMenuOpen(false)
             setRowMenu(null)
+            setProjectMenu(false)
           }
         }
         const escape = (event) => {
           if (event.key === 'Escape') {
             setMenuOpen(false)
             setRowMenu(null)
+            setProjectMenu(false)
             setEditing(null)
+            setRenamingHeader(false)
           }
         }
         document.addEventListener('mousedown', close)
@@ -589,7 +601,7 @@ window.__ModuleLoader__.load({
           document.removeEventListener('mousedown', close)
           document.removeEventListener('keydown', escape)
         }
-      }, [menuOpen, rowMenu, editing])
+      }, [menuOpen, rowMenu, editing, projectMenu])
 
       const workspaces = workspaceRows(workspacesSnapshot)
       const projects = React.useMemo(
@@ -946,21 +958,51 @@ window.__ModuleLoader__.load({
       const header = h(
         'div',
         { style: { position: 'relative', display: 'flex', alignItems: 'center', gap: 2 } },
-        h(
-          'button',
-          {
-            type: 'button',
-            className: 'psx-switcher',
-            'aria-expanded': menuOpen,
-            'aria-haspopup': 'listbox',
-            title: selected ? selected.path || selected.title : t('switcherLabel'),
-            onClick: () => setMenuOpen((open) => !open),
-          },
-          h('span', { className: 'psx-switcher-label' }, selected ? selected.title || t('switcherUntitled') : t('switcherLabel')),
-          selected ? h('span', { className: 'psx-count' }, String(visibleCount(selected))) : null,
-          h('svg', { className: 'psx-caret', viewBox: '0 0 16 16', width: 12, height: 12, 'aria-hidden': true },
-            h('path', { d: 'M4 6l4 4 4-4', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' })),
-        ),
+        renamingHeader
+          ? h('input', {
+              className: 'psx-header-input',
+              autoFocus: true,
+              value: projectDraft,
+              placeholder: t('scopeRename'),
+              'aria-label': t('scopeRename'),
+              onChange: (event) => setProjectDraft(event.target.value),
+              onKeyDown: (event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  renameProject(selected, projectDraft)
+                  setRenamingHeader(false)
+                }
+                if (event.key === 'Escape') {
+                  event.preventDefault()
+                  setRenamingHeader(false)
+                }
+              },
+              onBlur: () => setRenamingHeader(false),
+            })
+          : h(
+              'button',
+              {
+                type: 'button',
+                className: 'psx-switcher',
+                'aria-expanded': menuOpen,
+                'aria-haspopup': 'listbox',
+                title: selected ? (selected.path || selected.title) + ' · ' + t('scopeRenameHint') : t('switcherLabel'),
+                onClick: () => {
+                  setProjectMenu(false)
+                  setMenuOpen((open) => !open)
+                },
+                onDoubleClick: () => {
+                  if (!selected) return
+                  setMenuOpen(false)
+                  setProjectDraft(selected.title || '')
+                  setRenamingHeader(true)
+                },
+              },
+              h('span', { className: 'psx-switcher-label' }, selected ? selected.title || t('switcherUntitled') : t('switcherLabel')),
+              selected ? h('span', { className: 'psx-count' }, String(visibleCount(selected))) : null,
+              h('svg', { className: 'psx-caret', viewBox: '0 0 16 16', width: 12, height: 12, 'aria-hidden': true },
+                h('path', { d: 'M4 6l4 4 4-4', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' })),
+            ),
         h(
           'button',
           {
@@ -974,6 +1016,69 @@ window.__ModuleLoader__.load({
           h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, 'aria-hidden': true },
             h('path', { d: 'M8 3v10M3 8h10', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round' })),
         ),
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'psx-icon-btn psx-manage',
+            title: t('scopeTitle'),
+            'aria-label': t('scopeTitle'),
+            'aria-expanded': projectMenu,
+            'aria-haspopup': 'menu',
+            disabled: !selected,
+            onClick: () => {
+              setMenuOpen(false)
+              setProjectMenu((open) => !open)
+            },
+          },
+          h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, 'aria-hidden': true },
+            h('path', { d: 'M3 5h10M3 10h10', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' })),
+        ),
+        projectMenu && selected
+          ? h(
+              'div',
+              { className: 'psx-projectmenu', role: 'menu' },
+              h('button', {
+                type: 'button',
+                role: 'menuitem',
+                className: 'psx-menu-item',
+                onClick: () => {
+                  setProjectMenu(false)
+                  setProjectDraft(selected.title || '')
+                  setRenamingHeader(true)
+                },
+              }, t('scopeRename')),
+              h('button', {
+                type: 'button',
+                role: 'menuitem',
+                className: 'psx-menu-item',
+                onClick: () => {
+                  setProjectMenu(false)
+                  setEditing({ mode: 'merge', from: selected.key })
+                },
+              }, t('scopeMerge')),
+              h('button', {
+                type: 'button',
+                role: 'menuitem',
+                className: 'psx-menu-item',
+                onClick: () => {
+                  setProjectMenu(false)
+                  setEditing({ mode: 'browse' })
+                },
+              }, t('scopeTitle')),
+              titles[selected.key] !== undefined
+                ? h('button', {
+                    type: 'button',
+                    role: 'menuitem',
+                    className: 'psx-menu-item',
+                    onClick: () => {
+                      setProjectMenu(false)
+                      renameProject(selected, '')
+                    },
+                  }, t('scopeResetTitle'))
+                : null,
+            )
+          : null,
         menuOpen
           ? h(
               'div',
@@ -1335,7 +1440,14 @@ window.__ModuleLoader__.load({
                         : h(
                             'div',
                             { className: 'psx-scope-head' },
-                            h('span', { className: 'psx-scope-name', title: project.path }, project.title || t('switcherUntitled')),
+                            h('span', {
+                              className: 'psx-scope-name',
+                              title: (project.path || '') + ' · ' + t('scopeRenameHint'),
+                              onDoubleClick: () => {
+                                setRenamingProject(project.key)
+                                setProjectDraft(project.title || '')
+                              },
+                            }, project.title || t('switcherUntitled')),
                             project.members.length > 1
                               ? h('span', { className: 'psx-menu-time' }, String(project.members.length))
                               : null,
@@ -1416,7 +1528,7 @@ window.__ModuleLoader__.load({
       // service degrades the panel instead of silently skipping apply entirely.
       inject: ['slots', 'locale'],
       apply(ctx) {
-        console.info('[project-scope] applying')
+        console.info('[project-scope] applying 0.4.0')
         ctx.effect(() => ctx.locale.register(NS, { en, zh }), 'project-scope: dictionaries')
         ctx.slots.inject('sidebar.workspaces', () => {
           try {

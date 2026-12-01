@@ -510,6 +510,22 @@ check('renames a project from the assignment panel', () => {
   if (!text.includes('我的工程')) throw new Error('project title did not change: ' + text.slice(-300))
 })
 
+check('renames the current project from the header menu', () => {
+  storage.clear()
+  const app = mount(makeServices())
+  clickNode(findBy(app.renderTree(), (node) => hasClass(node, 'psx-manage')), 'project menu')
+  const rename = findBy(app.renderTree(), (node) => hasClass(node, 'psx-menu-item') && collectText(node).join('') === 'scopeRename')
+  if (rename === null) throw new Error('rename item missing from the project menu')
+  clickNode(rename, 'rename item')
+  const input = findBy(app.renderTree(), (node) => node.type === 'input' && node.props.className === 'psx-header-input')
+  if (input === null) throw new Error('header rename input did not open')
+  input.props.onChange({ target: { value: '改过的名字' } })
+  const fresh = findBy(app.renderTree(), (node) => node.type === 'input' && node.props.className === 'psx-header-input')
+  fresh.props.onKeyDown({ key: 'Enter', preventDefault() {} })
+  const text = collectText(app.renderTree()).join(' | ')
+  if (!text.includes('改过的名字')) throw new Error('header rename did not apply: ' + text.slice(-200))
+})
+
 if (failures.length > 0) {
   console.error('\n' + failures.length + ' scenario(s) failed:')
   for (const failure of failures) console.error('  - ' + failure)
