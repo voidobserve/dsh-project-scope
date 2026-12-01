@@ -172,6 +172,8 @@ window.__ModuleLoader__.load({
       scopeRenameHint: 'Double-click to rename',
       scopeResetTitle: 'Use folder name',
       scopeReveal: 'Show in folder',
+      scopeRemove: 'Remove project…',
+      scopeRemoveConfirm: 'Only the workspace registration is removed: folders and session logs stay on disk, and those sessions become ungrouped.',
       scopeSessionAssign: 'Move to project…',
       scopeSessionFollow: 'Follow its folder',
       scopeSessionPick: 'Move this session to which project?',
@@ -223,6 +225,8 @@ window.__ModuleLoader__.load({
       scopeRenameHint: '双击重命名',
       scopeResetTitle: '恢复目录名',
       scopeReveal: '打开所在文件夹',
+      scopeRemove: '移除工程…',
+      scopeRemoveConfirm: '只取消工作区注册：文件夹和会话记录都不会被删除，这些会话会回到「未分组」。',
       scopeSessionAssign: '归到工程…',
       scopeSessionFollow: '跟随所在目录',
       scopeSessionPick: '把这个会话归到哪个工程？',
@@ -953,6 +957,39 @@ window.__ModuleLoader__.load({
         setRenamingProject(null)
       }
 
+      // DSH registers a Workspace per directory path, so a folder that moves on
+      // disk leaves a dead registration behind. Removing it unregisters only:
+      // files and session logs stay, and those sessions become ungrouped.
+      const removeProject = async (project) => {
+        if (!project) return
+        const workspacesService = ctx && ctx.get('workspaces')
+        if (!workspacesService || typeof workspacesService.delete !== 'function') return
+        const message = (project.title || project.path) + '\n\n' + t('scopeRemoveConfirm')
+        if (!window.confirm(message)) return
+        try {
+          for (const member of project.members) await workspacesService.delete(member.id)
+        } catch (error) {
+          console.warn('[project-scope] could not remove that project', error)
+          return
+        }
+        const nextRules = { ...rules }
+        const nextTitles = { ...titles }
+        const nextSessionRules = { ...sessionRules }
+        delete nextTitles[project.key]
+        for (const member of project.members) {
+          const key = String(member.path).toLowerCase()
+          if (nextRules[key] !== undefined) delete nextRules[key]
+        }
+        for (const sessionId of Object.keys(nextSessionRules)) {
+          if (String(nextSessionRules[sessionId]).toLowerCase() === project.key) delete nextSessionRules[sessionId]
+        }
+        commitRules(nextRules)
+        commitTitles(nextTitles)
+        commitSessionRules(nextSessionRules)
+        setEditing(null)
+        setProjectMenu(false)
+      }
+
       const commitSessionRules = (next) => {
         setSessionRules(next)
         saveSessionRules(next)
@@ -1140,6 +1177,12 @@ window.__ModuleLoader__.load({
                     },
                   }, t('scopeReveal'))
                 : null,
+              h('button', {
+                type: 'button',
+                role: 'menuitem',
+                className: 'psx-menu-item',
+                onClick: () => void removeProject(selected),
+              }, t('scopeRemove')),
               titles[selected.key] !== undefined
                 ? h('button', {
                     type: 'button',
@@ -1563,6 +1606,14 @@ window.__ModuleLoader__.load({
                                 }, h('svg', { viewBox: '0 0 16 16', width: 12, height: 12, 'aria-hidden': true },
                                     h('path', { d: 'M1.8 4.6h4.1l1.1 1.5h7.2v7.1H1.8z', fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, strokeLinejoin: 'round' })))
                               : null,
+                            h('button', {
+                              type: 'button',
+                              className: 'psx-icon-btn',
+                              title: t('scopeRemove'),
+                              'aria-label': t('scopeRemove'),
+                              onClick: () => void removeProject(project),
+                            }, h('svg', { viewBox: '0 0 16 16', width: 12, height: 12, 'aria-hidden': true },
+                                h('path', { d: 'M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5', fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round' }))),
                             orderedProjects.length > 1
                               ? h('button', {
                                   type: 'button',
@@ -1629,7 +1680,7 @@ window.__ModuleLoader__.load({
       // service degrades the panel instead of silently skipping apply entirely.
       inject: ['slots', 'locale'],
       apply(ctx) {
-        console.info('[project-scope] applying 0.6.0')
+        console.info('[project-scope] applying 0.7.0')
         ctx.effect(() => ctx.locale.register(NS, { en, zh }), 'project-scope: dictionaries')
         ctx.slots.inject('sidebar.workspaces', () => {
           try {

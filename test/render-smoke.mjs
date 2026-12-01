@@ -583,6 +583,26 @@ await acheck('opens the project folder through the session remote', async () => 
   if (calls[0].path !== 'D:\\project\\demo') throw new Error('wrong folder: ' + calls[0].path)
 })
 
+await acheck('removes a project registration without deleting anything', async () => {
+  storage.clear()
+  const deleted = []
+  const services = makeServices()
+  services.workspaces.delete = async (id) => { deleted.push(id) }
+  const originalConfirm = globalThis.window.confirm
+  globalThis.window.confirm = () => true
+  try {
+    const app = mount(services)
+    clickNode(findBy(app.renderTree(), (node) => hasClass(node, 'psx-manage')), 'project menu')
+    const item = findBy(app.renderTree(), (node) => hasClass(node, 'psx-menu-item') && collectText(node).join('') === 'scopeRemove')
+    if (item === null) throw new Error('remove item missing from the project menu')
+    clickNode(item, 'remove project')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  } finally {
+    globalThis.window.confirm = originalConfirm
+  }
+  if (deleted.length !== 2) throw new Error('expected both member workspaces removed, got ' + JSON.stringify(deleted))
+})
+
 if (failures.length > 0) {
   console.error('\n' + failures.length + ' scenario(s) failed:')
   for (const failure of failures) console.error('  - ' + failure)
