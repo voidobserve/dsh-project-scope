@@ -329,6 +329,16 @@ function check(name, fn) {
   }
 }
 
+async function acheck(name, fn) {
+  try {
+    await fn()
+    console.log('PASS  ' + name)
+  } catch (error) {
+    failures.push(name + ': ' + (error && error.message))
+    console.log('FAIL  ' + name + ' -> ' + (error && error.message))
+  }
+}
+
 await import(pathToFileURL(clientPath).href)
 if (captured === null) throw new Error('client.js did not call window.__ModuleLoader__.load')
 
@@ -524,6 +534,31 @@ check('renames the current project from the header menu', () => {
   fresh.props.onKeyDown({ key: 'Enter', preventDefault() {} })
   const text = collectText(app.renderTree()).join(' | ')
   if (!text.includes('改过的名字')) throw new Error('header rename did not apply: ' + text.slice(-200))
+})
+
+await acheck('opens the project folder through the session remote', async () => {
+  storage.clear()
+  const calls = []
+  const services = makeServices()
+  services.session = {
+    canOpenWorkspacePath: async () => ({ ok: true, value: true }),
+    openWorkspacePath: async (request) => {
+      calls.push(request)
+      return { ok: true, value: null }
+    },
+  }
+  const app = mount(services)
+  // The availability read starts on the first render, then settles in a microtask.
+  app.renderTree()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  clickNode(findBy(app.renderTree(), (node) => hasClass(node, 'psx-manage')), 'project menu')
+  const item = findBy(app.renderTree(), (node) => hasClass(node, 'psx-menu-item') && collectText(node).join('') === 'scopeReveal')
+  if (item === null) throw new Error('reveal item missing from the project menu')
+  clickNode(item, 'reveal')
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  if (calls.length !== 1) throw new Error('expected one openWorkspacePath call, got ' + calls.length)
+  if (calls[0].action !== 'reveal') throw new Error('expected a reveal request: ' + JSON.stringify(calls[0]))
+  if (calls[0].path !== 'D:\\project\\demo') throw new Error('wrong folder: ' + calls[0].path)
 })
 
 if (failures.length > 0) {

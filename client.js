@@ -170,6 +170,7 @@ window.__ModuleLoader__.load({
       scopeRename: 'Rename project',
       scopeRenameHint: 'Double-click to rename',
       scopeResetTitle: 'Use folder name',
+      scopeReveal: 'Show in folder',
       scopeSessionAssign: 'Move to project…',
       scopeSessionFollow: 'Follow its folder',
       scopeSessionPick: 'Move this session to which project?',
@@ -219,6 +220,7 @@ window.__ModuleLoader__.load({
       scopeRename: '重命名工程',
       scopeRenameHint: '双击重命名',
       scopeResetTitle: '恢复目录名',
+      scopeReveal: '打开所在文件夹',
       scopeSessionAssign: '归到工程…',
       scopeSessionFollow: '跟随所在目录',
       scopeSessionPick: '把这个会话归到哪个工程？',
@@ -412,7 +414,8 @@ window.__ModuleLoader__.load({
 .psx-menu { position: absolute; z-index: 60; top: 32px; left: 4px; right: 4px; margin-top: 4px; padding: 4px; box-sizing: border-box; display: flex; flex-direction: column; gap: 0; border: 0; border-radius: var(--dsw-radius-lg, 10px); background: var(--dsw-specific-menu, #1b2330); backdrop-filter: var(--dsw-menu-backdrop-filter, none); box-shadow: var(--dsw-elevation-prominent, 0 12px 32px rgba(0,0,0,0.35)); --dsw-elevation-stroke-color: var(--dsw-alias-border-l1, rgba(255,255,255,0.1)); max-height: 60vh; overflow: hidden; overscroll-behavior: contain; }
 .psx-menu-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: none; }
 .psx-menu-list::-webkit-scrollbar { width: 0; height: 0; }
-.psx-menu-filter { flex: none; }
+.psx-menu-filter { flex: none; width: 100%; box-sizing: border-box; height: 32px; margin-bottom: 4px; padding: 0 8px; border: 0.5px solid var(--dsw-alias-border-l4, rgba(255,255,255,0.12)); border-radius: var(--dsw-radius-md, 8px); background: transparent; color: var(--dsw-alias-label-primary, #e6edf3); font: inherit; font-size: 13px; outline: none; }
+.psx-menu-filter:focus, .psx-menu-filter:focus-visible { outline: none; border-color: var(--dsw-alias-border-l2, rgba(255,255,255,0.24)); box-shadow: none; }
 .psx-menu-row { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 34px; padding: 6px 4px 6px 8px; box-sizing: border-box; border: 0; border-radius: var(--dsw-radius-md, 8px); background: transparent; color: var(--dsw-alias-label-primary, #e6edf3); font: inherit; font-size: 13px; line-height: 20px; cursor: pointer; text-align: left; }
 .psx-star { flex: none; width: 22px; height: 22px; }
 .psx-star[aria-pressed="true"] { color: var(--dsw-alias-brand-primary, #e0a33a); }
@@ -472,7 +475,7 @@ window.__ModuleLoader__.load({
 .psx-merge { height: 24px; padding: 0 6px; }
 .psx-header-input { flex: 1; min-width: 0; height: 26px; margin: 0 2px; padding: 0 6px; box-sizing: border-box; border: 0.5px solid var(--dsw-alias-border-l4, rgba(255,255,255,0.18)); border-radius: var(--dsw-radius-sm, 6px); background: transparent; color: var(--dsw-alias-label-primary, #e6edf3); font: inherit; font-size: 13px; }
 .psx-manage { flex: none; margin-right: 2px; }
-.psx-projectmenu { position: absolute; z-index: 65; top: 34px; right: 4px; min-width: 170px; padding: 4px; box-sizing: border-box; display: flex; flex-direction: column; border: 0; border-radius: var(--dsw-radius-lg, 10px); background: var(--dsw-specific-menu, #1b2330); box-shadow: var(--dsw-elevation-prominent, 0 12px 28px rgba(0,0,0,0.38)); --dsw-elevation-stroke-color: var(--dsw-alias-border-l1, rgba(255,255,255,0.1)); }
+.psx-projectmenu { position: absolute; z-index: 65; top: 34px; right: 4px; min-width: 170px; padding: 4px; box-sizing: border-box; display: flex; flex-direction: column; border: 0; border-radius: var(--dsw-radius-lg, 10px); background: var(--dsw-specific-menu, #1b2330); backdrop-filter: var(--dsw-menu-backdrop-filter, none); box-shadow: var(--dsw-elevation-prominent, 0 12px 28px rgba(0,0,0,0.38)); --dsw-elevation-stroke-color: var(--dsw-alias-border-l1, rgba(255,255,255,0.1)); }
 `
 
     // ------------------------------------------------------------- component
@@ -543,6 +546,7 @@ window.__ModuleLoader__.load({
       const [editing, setEditing] = React.useState(null)
       const [projectMenu, setProjectMenu] = React.useState(false)
       const [renamingHeader, setRenamingHeader] = React.useState(false)
+      const [canReveal, setCanReveal] = React.useState(null)
       const [renamingProject, setRenamingProject] = React.useState(null)
       const [projectDraft, setProjectDraft] = React.useState('')
       const rootRef = React.useRef(null)
@@ -602,6 +606,28 @@ window.__ModuleLoader__.load({
           document.removeEventListener('keydown', escape)
         }
       }, [menuOpen, rowMenu, editing, projectMenu])
+
+      // The Session Remote can hand a Host path to the desktop's file manager;
+      // a browser-only deployment reports false, so the action stays hidden.
+      React.useEffect(() => {
+        const sessionService = ctx && ctx.get('session')
+        if (!sessionService || typeof sessionService.canOpenWorkspacePath !== 'function') {
+          setCanReveal(false)
+          return undefined
+        }
+        let cancelled = false
+        Promise.resolve()
+          .then(() => sessionService.canOpenWorkspacePath())
+          .then((result) => {
+            if (!cancelled) setCanReveal(Boolean(result && result.ok && result.value))
+          })
+          .catch(() => {
+            if (!cancelled) setCanReveal(false)
+          })
+        return () => {
+          cancelled = true
+        }
+      }, [ctx])
 
       const workspaces = workspaceRows(workspacesSnapshot)
       const projects = React.useMemo(
@@ -937,6 +963,21 @@ window.__ModuleLoader__.load({
         commitSessionRules(next)
       }
 
+      // Hand the project root to the desktop: reveal first (file manager), then
+      // fall back to the remembered application for that directory.
+      const revealProject = async (project) => {
+        if (!project || !project.path) return
+        const sessionService = ctx && ctx.get('session')
+        if (!sessionService || typeof sessionService.openWorkspacePath !== 'function') return
+        try {
+          const revealed = await sessionService.openWorkspacePath({ path: project.path, action: 'reveal' })
+          if (revealed && revealed.ok) return
+          await sessionService.openWorkspacePath({ path: project.path })
+        } catch (error) {
+          console.warn('[project-scope] could not open that folder', error)
+        }
+      }
+
       const statusOf = (row) => (statusMap && typeof statusMap.get === 'function' ? statusMap.get(row.id) : undefined)
 
       const commitRename = async () => {
@@ -1066,6 +1107,17 @@ window.__ModuleLoader__.load({
                   setEditing({ mode: 'browse' })
                 },
               }, t('scopeTitle')),
+              canReveal
+                ? h('button', {
+                    type: 'button',
+                    role: 'menuitem',
+                    className: 'psx-menu-item',
+                    onClick: () => {
+                      setProjectMenu(false)
+                      void revealProject(selected)
+                    },
+                  }, t('scopeReveal'))
+                : null,
               titles[selected.key] !== undefined
                 ? h('button', {
                     type: 'button',
@@ -1234,6 +1286,7 @@ window.__ModuleLoader__.load({
                   tabIndex: 0,
                   title: titleOf(row, t('untitled')),
                   onClick: () => (archived ? undefined : openSession(row.id)),
+                  onDoubleClick: () => (archived ? undefined : startRename(row)),
                   onKeyDown: (event) => {
                     if (archived) return
                     if (event.key === 'Enter' || event.key === ' ') {
@@ -1462,6 +1515,16 @@ window.__ModuleLoader__.load({
                               },
                             }, h('svg', { viewBox: '0 0 16 16', width: 12, height: 12, 'aria-hidden': true },
                                 h('path', { d: 'M3 13l1-3 7-7 2 2-7 7-3 1z', fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, strokeLinejoin: 'round' }))),
+                            canReveal
+                              ? h('button', {
+                                  type: 'button',
+                                  className: 'psx-icon-btn',
+                                  title: t('scopeReveal'),
+                                  'aria-label': t('scopeReveal'),
+                                  onClick: () => void revealProject(project),
+                                }, h('svg', { viewBox: '0 0 16 16', width: 12, height: 12, 'aria-hidden': true },
+                                    h('path', { d: 'M1.8 4.6h4.1l1.1 1.5h7.2v7.1H1.8z', fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, strokeLinejoin: 'round' })))
+                              : null,
                             orderedProjects.length > 1
                               ? h('button', {
                                   type: 'button',
@@ -1528,7 +1591,7 @@ window.__ModuleLoader__.load({
       // service degrades the panel instead of silently skipping apply entirely.
       inject: ['slots', 'locale'],
       apply(ctx) {
-        console.info('[project-scope] applying 0.4.0')
+        console.info('[project-scope] applying 0.5.0')
         ctx.effect(() => ctx.locale.register(NS, { en, zh }), 'project-scope: dictionaries')
         ctx.slots.inject('sidebar.workspaces', () => {
           try {
