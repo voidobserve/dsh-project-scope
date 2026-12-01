@@ -16,25 +16,39 @@
 | 会话列表 | 只列当前工程的会话：固定的在最前（按固定顺序），其余按最近活动倒序；已归档的排到末尾且默认隐藏 |
 | 状态 | 运行中显示转圈；等待批准 / 计划待审 / 等待回答黄点；已完成未查看蓝点 |
 | 行操作 | 悬停第一颗按钮固定 / 取消固定；`...` 菜单里重命名（回车保存、Esc 取消）、分叉会话、复制会话 ID、归档（隐藏） |
-| 底部 | 「新建会话」；「显示已归档」开关，打开后归档行右侧出现取消归档按钮 |
+| 底部 | 「新建会话」；「显示已归档」开关，打开后归档行右侧出现取消归档按钮；「工程归属…」打开分组管理面板 |
 | 跟随 | 从侧边栏之外打开的会话（资源管理器右键、分叉、快捷键）会把侧边栏切到它所属的工程，列表不会停在用户已经离开的工程上 |
 
 工程顺序是「默认工作区 → 收藏（按收藏时间）→ 其余按最近活动」。当前停在哪个工程记在 `localStorage`，刷新页面还在；关掉正在看的会话也不会跳走。
 
 侧边栏不显示滚动条，超长标题按省略号截断；内容仍可用滚轮滚动。
 
-## 工程按根目录归并
+## 工程怎么分组
 
-一个「工程」不是注册路径本身，而是**根目录**：
+一个「工程」是一个根目录。插件按下面的顺序决定一个目录属于哪个工程：
 
-1. 如果某个已注册工作区的路径是另一个已注册工作区的上级目录，两者合并成一个工程（根目录取最上层那个）；
-2. 否则，如果路径里带 `code` 段（例如 `<工程>\code\<工程>-xxx`），取 `code` 之上那层作为根目录。
+1. **你手动指定的归属**（存在 `localStorage`，见下一节）；
+2. 路径里带 `code` 段（例如 `<工程>\code\<工程>-xxx`）→ 取 `code` 之上那层；
+3. 最后一段是 `project-*` / `project_*`（例如 `<工程>\project-base-on-xxx`）→ 取上一层；
+4. 其余一律自成工程。
 
-所以 `<工程>` 与 `<工程>\code\project-xxx` 在切换器里只出现一次，它们的会话合并在同一个列表里。
+**不做祖先合并**：打开 `D:\project` 不会把它下面的工程吞并进来。所以 `D:\project` 自己是一格，`D:\project\<作业>` 是各自的格子，作业里的 `code\<树>` 再按规则 2 并回它。
+
+### 猜错了再改
+
+切换器底部 →「工程归属…」：
+
+| 操作 | 效果 |
+| --- | --- |
+| 「并入…」 | 把这个工程的所有成员目录并到另一个工程 |
+| 「移出」 | 把某个成员目录拆回独立工程（只对非根目录的成员显示） |
+| 「恢复自动分类」 | 清掉所有手动调整，回到上面 4 条规则 |
+
+改动立刻生效，并写进 `localStorage` 的 `dsh-project-scope:project-rules`（只存覆盖项，没动过的目录继续跟规则走）。
 
 ## 状态
 
-当前 **0.1.x**：功能可用，但接口（占用的 slot `sidebar.workspaces`、读的 Client 服务、`localStorage` 键名）和安装方式都可能变，破坏性改动不保证向后兼容。
+当前 **0.2.x**：功能可用，但接口（占用的 slot `sidebar.workspaces`、读的 Client 服务、`localStorage` 键名）和安装方式都可能变，破坏性改动不保证向后兼容。
 
 ## 兼容性
 
@@ -70,7 +84,7 @@ dsh plugin --profile desktop add github:voidobserve/dsh-project-scope
 - 数据来自 Client 服务的 `sessions` / `workspaces`，它们的 `list` 是快照 store（`getSnapshot()` + `subscribe(fn)`）。
 - 操作走 `uiWorkspace.openSession / openWorkspace / pinSession / unpinSession / archiveSession / unarchiveSession / forkSession`；重命名走 `sessions.using(id, ...).binding.session.rename(title)`。
 - 状态依赖可选的 `useSessionStatus`：拿不到时就退化成没有状态点的列表，而不是整块报错。
-- 本地状态：`dsh-project-scope:selected-workspace`、`dsh-project-scope:favorites`。
+- 本地状态：`dsh-project-scope:selected-workspace`、`dsh-project-scope:favorites`、`dsh-project-scope:project-rules`（只存与猜测不同的归属）。
 
 ```
 index.js                宿主侧占位行
@@ -91,7 +105,7 @@ test/render-smoke.mjs   离线渲染 smoke
 node test/render-smoke.mjs
 ```
 
-用 React stub + 假的 `sessions` / `workspaces` 服务把面板渲染一遍，每个场景打一条 PASS。覆盖：正常有会话、会话数据缺失、跟随打开的会话、归档后仍留在原工程、默认工作区排最前、没有任何工作区、缺可选 section scroller、缺可选状态 hook。
+用 React stub + 假的 `sessions` / `workspaces` 服务把面板渲染一遍，每个场景打一条 PASS。覆盖：正常有会话、会话数据缺失、跟随打开的会话、归档后仍留在原工程、默认工作区排最前、没有任何工作区、缺可选 section scroller、缺可选状态 hook；分组另有 5 个场景：`code` 树并入、`project-*` 并入、容器目录不吞并子工程、手动规则合并、手动规则拆出，以及工程归属面板能打开并列出成员。
 
 没有构建步骤：`client.js` 就是浏览器直接执行的文件，改完刷新页面即可；语法用 `node --check client.js` 也能过。
 
@@ -99,7 +113,9 @@ node test/render-smoke.mjs
 
 - 接管期间，内置的工程浏览器（工作区树、拖拽排序、会话全文搜索框、悬浮卡片）由本插件替代；停用即恢复。
 - 归档是隐藏，不删除；取消归档要先打开底部「显示已归档」。
-- 工程归并按已注册工作区的路径推断，不做磁盘扫描；注册路径之外的目录不会被发现。
+- 分组靠路径规则加你的手动调整，不读磁盘（不认 `.git`、`*.uvprojx` 这类标记文件），也不会发现没注册过的目录。
+- 手动归属存在浏览器 `localStorage` 里：换机器、换浏览器或清站点数据就没了，也不跟仓库同步。
+- 归属只是插件里的视图。DSH 本身仍按「会话的 cwd 精确属于某个工作区」记录；停用插件就回到原生分组，手动合并不会跟着走。
 - 只有中英文两套文案。
 - 只在 Web（桌面）界面验证过。
 

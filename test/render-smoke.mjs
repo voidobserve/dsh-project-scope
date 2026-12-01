@@ -257,12 +257,44 @@ function mount(services) {
   }
   hookValues = []
   return {
-    render() {
+    renderTree() {
       resetHooks()
       const element = registered(props)
-      return collectText(element.type(element.props)).join(' | ')
+      return element.type(element.props)
+    },
+    render() {
+      return collectText(this.renderTree()).join(' | ')
     },
   }
+}
+
+// The stub tree is a plain object graph, so a click is just calling the prop.
+function walkNode(node, visit) {
+  if (!node || typeof node !== 'object') return
+  if (Array.isArray(node)) {
+    for (const child of node) walkNode(child, visit)
+    return
+  }
+  visit(node)
+  for (const child of node.children || []) walkNode(child, visit)
+  if (node.props && Array.isArray(node.props.children)) walkNode(node.props.children, visit)
+}
+
+function findBy(tree, predicate) {
+  let found = null
+  walkNode(tree, (node) => {
+    if (found === null && node.props && predicate(node)) found = node
+  })
+  return found
+}
+
+function clickNode(node, label) {
+  if (!node || !node.props || typeof node.props.onClick !== 'function') throw new Error('no clickable node: ' + label)
+  node.props.onClick({ stopPropagation() {}, preventDefault() {} })
+}
+
+function hasClass(node, name) {
+  return String((node.props && node.props.className) || '').indexOf(name) !== -1
 }
 
 // -------------------------------------------------------------------- checks
@@ -343,6 +375,88 @@ check('renders without the optional section scroller hook', () => {
 
 check('renders without the session status hook', () => {
   renderScenario('no-status', { props: { useSessionStatus: undefined } })
+})
+
+// ------------------------------------------------------------------ grouping
+
+const withWorkspace = (services, workspace, sessionRow) => {
+  services.workspaces.list.getSnapshot().items.push(workspace)
+  if (sessionRow) services.sessions.list.getSnapshot().byId[sessionRow.id] = sessionRow
+}
+
+const workspace = (id, path, title, sessionIds, stamp) => ({
+  workspaceId: id,
+  path,
+  title,
+  sessionIds,
+  createdAt: stamp,
+  updatedAt: stamp,
+})
+
+check('merges a code tree into its project', () => {
+  storage.clear()
+  const text = renderScenario('code-merge')
+  if (!text.includes('root session')) throw new Error('project session missing')
+  if (!text.includes('code session')) throw new Error('code tree is not merged into its project')
+})
+
+check('merges a project-* folder into its parent', () => {
+  storage.clear()
+  const services = makeServices()
+  withWorkspace(services, workspace('w-tools', 'D:\\project\\demo\\project-tools', 'project-tools', ['s6'], '2026-11-05T00:00:00.000Z'))
+  services.sessions.list.getSnapshot().byId.s6 = session('s6', 'tools session', 1500)
+  const text = renderScenario('project-child', { services })
+  if (!text.includes('tools session')) throw new Error('project-* child not merged into its parent: ' + text)
+})
+
+check('keeps a container folder separate from the projects below it', () => {
+  storage.clear()
+  const services = makeServices()
+  withWorkspace(services, workspace('w-container', 'D:\\project', 'project', ['s7'], '2026-11-06T00:00:00.000Z'))
+  services.sessions.list.getSnapshot().byId.s7 = session('s7', 'container session', 9000)
+  const text = renderScenario('container', { services })
+  if (!text.includes('container session')) throw new Error('container project is not shown')
+  if (text.includes('root session')) throw new Error('container absorbed the projects below it: ' + text)
+})
+
+check('a stored rule merges two projects', () => {
+  storage.clear()
+  storage.set('dsh-project-scope:project-rules', JSON.stringify({ 'd:\\project\\other': 'D:\\project\\demo' }))
+  const text = renderScenario('rule-merge')
+  if (!text.includes('root session') || !text.includes('other session')) {
+    throw new Error('stored rule did not merge the projects: ' + text)
+  }
+  storage.clear()
+})
+
+check('a stored rule detaches a code tree', () => {
+  storage.clear()
+  storage.set('dsh-project-scope:project-rules', JSON.stringify({
+    'd:\\project\\demo\\code\\project-demo': 'D:\\project\\demo\\code\\project-demo',
+  }))
+  const services = makeServices()
+  // s2 belongs to both fixtures; give it to the code tree only so the split shows.
+  services.workspaces.list.getSnapshot().items[0].sessionIds = ['s1']
+  const text = renderScenario('rule-detach', { services })
+  if (text.includes('code session')) throw new Error('detached tree still rendered under its parent: ' + text.slice(-300))
+  if (!text.includes('root session')) throw new Error('parent project lost its own session: ' + text.slice(-300))
+  storage.clear()
+})
+
+check('opens the assignment panel and lists members', () => {
+  storage.clear()
+  const app = mount(makeServices())
+  clickNode(findBy(app.renderTree(), (node) => hasClass(node, 'psx-switcher')), 'switcher')
+  // The locale stub returns keys, so the panel is found by its key, not by text.
+  const entry = findBy(app.renderTree(), (node) => hasClass(node, 'psx-menu-row') && collectText(node).join('').includes('scopeTitle'))
+  clickNode(entry, 'assignment entry')
+  const tree = app.renderTree()
+  const text = collectText(tree).join(' | ')
+  if (!text.includes('scopeTitle')) throw new Error('assignment panel did not render: ' + text.slice(-300))
+  const member = findBy(tree, (node) => hasClass(node, 'psx-scope-path'))
+  if (member === null) throw new Error('member paths missing from the assignment panel')
+  const mergeButton = findBy(tree, (node) => hasClass(node, 'psx-merge'))
+  if (mergeButton === null) throw new Error('merge action missing from the assignment panel')
 })
 
 if (failures.length > 0) {

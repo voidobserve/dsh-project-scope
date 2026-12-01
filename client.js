@@ -17,6 +17,7 @@ window.__ModuleLoader__.load({
     const NS = 'projectScope'
     const STORAGE_KEY = 'dsh-project-scope:selected-workspace'
     const FAVORITES_KEY = 'dsh-project-scope:favorites'
+    const RULES_KEY = 'dsh-project-scope:project-rules'
 
     function loadFavorites() {
       try {
@@ -34,6 +35,32 @@ window.__ModuleLoader__.load({
     function saveFavorites(list) {
       try {
         window.localStorage.setItem(FAVORITES_KEY, JSON.stringify(list))
+      } catch {
+        /* storage may be unavailable */
+      }
+    }
+
+    // Manual assignments: `{ "<workspace path, lowercased>": "<project root>" }`.
+    // Only overrides live here; anything absent falls back to the guess below.
+    function loadRules() {
+      try {
+        const raw = window.localStorage.getItem(RULES_KEY)
+        const parsed = raw ? JSON.parse(raw) : null
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+        const rules = {}
+        for (const key of Object.keys(parsed)) {
+          const value = parsed[key]
+          if (typeof value === 'string' && value !== '') rules[key.toLowerCase()] = value
+        }
+        return rules
+      } catch {
+        return {}
+      }
+    }
+
+    function saveRules(rules) {
+      try {
+        window.localStorage.setItem(RULES_KEY, JSON.stringify(rules))
       } catch {
         /* storage may be unavailable */
       }
@@ -78,6 +105,15 @@ window.__ModuleLoader__.load({
       statusAnswer: 'Waiting for answer',
       statusDone: 'Finished, not viewed',
       openFailed: 'Could not open that session.',
+      scopeTitle: 'Project assignment',
+      scopeBack: 'Back',
+      scopeMemberCount: '{n} folders',
+      scopeMerge: 'Merge into…',
+      scopeMergePick: 'Merge into which project?',
+      scopeDetach: 'Detach',
+      scopeReset: 'Reset to automatic',
+      scopeResetConfirm: 'Reset to automatic grouping? Manual assignments will be cleared.',
+      scopeEmpty: 'No project yet.',
     }
     const zh = {
       switcherLabel: '工程',
@@ -112,6 +148,15 @@ window.__ModuleLoader__.load({
       statusAnswer: '等待回答',
       statusDone: '已完成，未查看',
       openFailed: '打开会话失败。',
+      scopeTitle: '工程归属',
+      scopeBack: '返回',
+      scopeMemberCount: '{n} 个目录',
+      scopeMerge: '并入…',
+      scopeMergePick: '并入哪个工程？',
+      scopeDetach: '移出',
+      scopeReset: '恢复自动分类',
+      scopeResetConfirm: '恢复自动分类？手动调整的归属会清空。',
+      scopeEmpty: '还没有工程。',
     }
 
     // ---------------------------------------------------------------- stores
@@ -196,11 +241,32 @@ window.__ModuleLoader__.load({
       return String(value || '').replace(/[\\/]+$/, '')
     }
 
-    function isAncestor(parent, child) {
-      const a = normalizePath(parent).toLowerCase()
-      const b = normalizePath(child).toLowerCase()
-      if (a === '' || a === b) return false
-      return b.indexOf(a + '\\') === 0 || b.indexOf(a + '/') === 0
+    // Two folder shapes merge on their own: a tree under a `code` segment belongs
+    // to the folder above it, and a `project-*` folder belongs to its parent.
+    // Nothing else is inferred from ancestry, so a container folder such as
+    // `D:\project` never swallows the projects registered below it.
+    function guessRoot(value) {
+      const path = normalizePath(value)
+      const parts = path.split(/[\\/]/)
+      for (let index = parts.length - 1; index > 0; index -= 1) {
+        if (parts[index].toLowerCase() === 'code') return normalizePath(parts.slice(0, index).join('\\'))
+      }
+      const name = baseName(path)
+      const up = normalizePath(path.replace(/[\\/][^\\/]+$/, ''))
+      if (/^project[-_]/i.test(name) && up !== '' && !/^[a-z]:$/i.test(up)) return up
+      return path
+    }
+
+    // An explicit rule wins for the exact path; otherwise the guessed root is
+    // looked up once more, so a rule on `<project>` also covers new folders that
+    // guess into it later.
+    function resolveRoot(value, rules) {
+      const path = normalizePath(value)
+      const direct = rules[path.toLowerCase()]
+      if (direct) return normalizePath(direct)
+      const guessed = guessRoot(path)
+      const inherited = rules[guessed.toLowerCase()]
+      return inherited ? normalizePath(inherited) : guessed
     }
 
     function baseName(value) {
@@ -209,41 +275,25 @@ window.__ModuleLoader__.load({
       return cut === -1 ? cleaned : cleaned.slice(cut + 1)
     }
 
-    // A project is the topmost registered ancestor of a workspace, or the folder
-    // above a trailing `code` segment. That keeps `<project>` and
-    // `<project>\code\<project>-...` in one switcher entry instead of two.
-    function groupProjects(workspaces) {
+    function shortPath(value) {
+      const parts = normalizePath(value).split(/[\\/]/).filter(Boolean)
+      return parts.length <= 2 ? normalizePath(value) : parts.slice(-2).join('\\')
+    }
+
+    function groupProjects(workspaces, rules) {
       const buckets = new Map()
       for (const workspace of workspaces) {
-        let root = null
-        for (const candidate of workspaces) {
-          if (candidate.id === workspace.id) continue
-          if (!isAncestor(candidate.path, workspace.path)) continue
-          if (root === null || normalizePath(candidate.path).length < normalizePath(root.path).length) root = candidate
-        }
-        let rawKey
-        if (root !== null) {
-          rawKey = normalizePath(root.path)
-        } else {
-          const parts = normalizePath(workspace.path).split(/[\\/]/)
-          let cut = -1
-          for (let index = parts.length - 1; index > 0; index -= 1) {
-            if (parts[index].toLowerCase() === 'code') {
-              cut = index
-              break
-            }
-          }
-          rawKey = cut === -1 ? normalizePath(workspace.path) : parts.slice(0, cut).join('\\')
-        }
-        const key = rawKey.toLowerCase()
+        const rootPath = resolveRoot(workspace.path, rules)
+        const key = rootPath.toLowerCase()
         let bucket = buckets.get(key)
         if (bucket === undefined) {
-          bucket = { key, path: rawKey, title: '', sessionIds: [], workspaceIds: [], primaryWorkspaceId: null }
+          bucket = { key, path: rootPath, title: '', sessionIds: [], workspaceIds: [], members: [], primaryWorkspaceId: null }
           buckets.set(key, bucket)
         }
-        if (root !== null && root.id === workspace.id) {
+        const memberPath = normalizePath(workspace.path)
+        bucket.members.push({ id: workspace.id, path: memberPath })
+        if (memberPath.toLowerCase() === key) {
           bucket.title = workspace.title || ''
-          bucket.path = normalizePath(workspace.path)
           bucket.primaryWorkspaceId = workspace.id
         }
         bucket.workspaceIds.push(workspace.id)
@@ -253,6 +303,7 @@ window.__ModuleLoader__.load({
       }
       const projects = [...buckets.values()]
       for (const project of projects) {
+        project.members.sort((left, right) => left.path.length - right.path.length)
         if (!project.title) project.title = baseName(project.path) || project.path
         if (project.primaryWorkspaceId === null) project.primaryWorkspaceId = project.workspaceIds[0]
       }
@@ -317,6 +368,17 @@ window.__ModuleLoader__.load({
 .psx-menu-item:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(255,255,255,0.07)); }
 .psx-ghost { height: 32px; padding: 0 8px; border: 0; border-radius: var(--dsw-radius-md, 8px); background: transparent; color: var(--dsw-alias-label-tertiary, #8b98a9); font: inherit; font-size: 12px; cursor: pointer; }
 .psx-ghost:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(255,255,255,0.07)); color: var(--dsw-alias-label-primary, #e6edf3); }
+.psx-menu-sep { height: 1px; margin: 4px 8px; background: var(--dsw-alias-border-l1, rgba(255,255,255,0.08)); }
+.psx-editor { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.psx-editor-head { display: flex; align-items: center; gap: 2px; height: 32px; padding-inline-start: calc(var(--dsh-sidebar-row-padding, 12px) - var(--dsh-sidebar-paint-inset, 3px)); }
+.psx-editor-title { flex: 1; min-width: 0; font-size: 13px; color: var(--dsw-alias-label-primary, #e6edf3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-inline-start: var(--dsh-sidebar-label-gap, 6px); }
+.psx-scope-group { margin-bottom: 2px; }
+.psx-scope-head { display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 6px; border-radius: var(--dsw-radius-md, 8px); }
+.psx-scope-head:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(255,255,255,0.07)); }
+.psx-scope-name { flex: 1; min-width: 0; font-size: 13px; color: var(--dsw-alias-label-primary, #e6edf3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.psx-scope-member { display: flex; align-items: center; gap: 6px; height: 26px; padding-inline-start: 22px; padding-inline-end: 6px; }
+.psx-scope-path { flex: 1; min-width: 0; font-size: 12px; color: var(--dsw-alias-label-tertiary, #8b98a9); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.psx-merge { height: 24px; padding: 0 6px; }
 `
 
     // ------------------------------------------------------------- component
@@ -381,6 +443,8 @@ window.__ModuleLoader__.load({
       const [now, setNow] = React.useState(() => Date.now())
       const [renamingId, setRenamingId] = React.useState(null)
       const [renameDraft, setRenameDraft] = React.useState('')
+      const [rules, setRules] = React.useState(loadRules)
+      const [editing, setEditing] = React.useState(null)
       const rootRef = React.useRef(null)
 
       React.useEffect(() => {
@@ -414,7 +478,7 @@ window.__ModuleLoader__.load({
       }, [])
 
       React.useEffect(() => {
-        if (!menuOpen && rowMenu === null) return undefined
+        if (!menuOpen && rowMenu === null && editing === null) return undefined
         const close = (event) => {
           if (rootRef.current && !rootRef.current.contains(event.target)) {
             setMenuOpen(false)
@@ -425,6 +489,7 @@ window.__ModuleLoader__.load({
           if (event.key === 'Escape') {
             setMenuOpen(false)
             setRowMenu(null)
+            setEditing(null)
           }
         }
         document.addEventListener('mousedown', close)
@@ -433,10 +498,10 @@ window.__ModuleLoader__.load({
           document.removeEventListener('mousedown', close)
           document.removeEventListener('keydown', escape)
         }
-      }, [menuOpen, rowMenu])
+      }, [menuOpen, rowMenu, editing])
 
       const workspaces = workspaceRows(workspacesSnapshot)
-      const projects = React.useMemo(() => groupProjects(workspaces), [workspacesSnapshot])
+      const projects = React.useMemo(() => groupProjects(workspaces, rules), [workspacesSnapshot, rules])
       const sessions = sessionRows(sessionsSnapshot)
 
       // Projects are ordered by their most recent session activity, so the
@@ -698,6 +763,38 @@ window.__ModuleLoader__.load({
         })
       }
 
+      // ------------------------------------------------------------ assignment
+      //
+      // The guess always runs first; these handlers only record the cases it got
+      // wrong, so the stored map stays small and easy to review.
+      const commitRules = (next) => {
+        setRules(next)
+        saveRules(next)
+      }
+
+      const mergeProjectInto = (project, target) => {
+        if (!project || !target || project.key === target.key) return
+        const next = { ...rules }
+        next[project.key] = target.path
+        for (const member of project.members) next[String(member.path).toLowerCase()] = target.path
+        commitRules(next)
+        setSelectedId(target.key)
+        setEditing({ mode: 'browse' })
+      }
+
+      const detachMember = (member) => {
+        if (!member) return
+        const path = normalizePath(member.path)
+        const next = { ...rules }
+        next[path.toLowerCase()] = path
+        commitRules(next)
+      }
+
+      const resetScope = () => {
+        commitRules({})
+        setEditing({ mode: 'browse' })
+      }
+
       const statusOf = (row) => (statusMap && typeof statusMap.get === 'function' ? statusMap.get(row.id) : undefined)
 
       const commitRename = async () => {
@@ -820,6 +917,20 @@ window.__ModuleLoader__.load({
                             h('path', { d: 'M8 1.5l1.9 3.9 4.1.6-3 2.9.7 4.2L8 11l-3.7 2.1.7-4.2-3-2.9 4.1-.6z', fill: favorite ? 'currentColor' : 'none', stroke: 'currentColor', strokeWidth: 1.2, strokeLinejoin: 'round' }))),
                       )
                     }),
+              h('div', { className: 'psx-menu-sep' }),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  role: 'menuitem',
+                  className: 'psx-menu-row',
+                  onClick: () => {
+                    setMenuOpen(false)
+                    setEditing({ mode: 'browse' })
+                  },
+                },
+                h('span', { className: 'psx-menu-title' }, t('scopeTitle')),
+              ),
             )
           : null,
       )
@@ -987,6 +1098,120 @@ window.__ModuleLoader__.load({
           showArchived ? t('hideArchived') : t('showArchived'),
         ),
       )
+
+      const editorNode = editing === null
+        ? null
+        : (() => {
+            const backButton = (close) =>
+              h('button', {
+                type: 'button',
+                className: 'psx-icon-btn',
+                title: t('scopeBack'),
+                'aria-label': t('scopeBack'),
+                onClick: close,
+              }, h('svg', { viewBox: '0 0 16 16', width: 12, height: 12, 'aria-hidden': true },
+                  h('path', { d: 'M10 3L5 8l5 5', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' })))
+
+            if (editing.mode === 'merge') {
+              const source = projects.find((project) => project.key === editing.from) || null
+              const targets = orderedProjects.filter((project) => project.key !== editing.from)
+              return h(
+                'div',
+                { className: 'psx-editor' },
+                h('div', { className: 'psx-editor-head' },
+                  backButton(() => setEditing({ mode: 'browse' })),
+                  h('span', { className: 'psx-editor-title' }, t('scopeMergePick')),
+                ),
+                h(
+                  'div',
+                  { className: 'psx-list', role: 'list' },
+                  targets.length === 0
+                    ? h('div', { className: 'psx-empty' }, t('scopeEmpty'))
+                    : targets.map((project) => h(
+                        'button',
+                        {
+                          key: project.key,
+                          type: 'button',
+                          role: 'listitem',
+                          className: 'psx-menu-item',
+                          title: project.path,
+                          onClick: () => mergeProjectInto(source, project),
+                        },
+                        h('span', { className: 'psx-menu-title' }, project.title || t('switcherUntitled')),
+                        h('span', { className: 'psx-menu-time' }, String(project.members.length)),
+                      )),
+                ),
+              )
+            }
+
+            return h(
+              'div',
+              { className: 'psx-editor' },
+              h('div', { className: 'psx-editor-head' },
+                backButton(() => setEditing(null)),
+                h('span', { className: 'psx-editor-title' }, t('scopeTitle')),
+              ),
+              h(
+                'div',
+                { className: 'psx-list', role: 'list' },
+                orderedProjects.length === 0
+                  ? h('div', { className: 'psx-empty' }, t('scopeEmpty'))
+                  : orderedProjects.map((project) => h(
+                      'div',
+                      { key: project.key, className: 'psx-scope-group' },
+                      h(
+                        'div',
+                        { className: 'psx-scope-head' },
+                        h('span', { className: 'psx-scope-name', title: project.path }, project.title || t('switcherUntitled')),
+                        project.members.length > 1
+                          ? h('span', { className: 'psx-menu-time' }, String(project.members.length))
+                          : null,
+                        orderedProjects.length > 1
+                          ? h('button', {
+                              type: 'button',
+                              className: 'psx-ghost psx-merge',
+                              title: t('scopeMerge'),
+                              onClick: () => setEditing({ mode: 'merge', from: project.key }),
+                            }, t('scopeMerge'))
+                          : null,
+                      ),
+                      project.members.map((member) => h(
+                        'div',
+                        { key: member.id, className: 'psx-scope-member' },
+                        h('span', { className: 'psx-scope-path', title: member.path }, shortPath(member.path)),
+                        normalizePath(member.path).toLowerCase() !== project.key
+                          ? h('button', {
+                              type: 'button',
+                              className: 'psx-ghost',
+                              title: t('scopeDetach'),
+                              onClick: () => detachMember(member),
+                            }, t('scopeDetach'))
+                          : null,
+                      )),
+                    )),
+              ),
+              h(
+                'div',
+                { className: 'psx-footer' },
+                h('button', {
+                  type: 'button',
+                  className: 'psx-ghost',
+                  onClick: () => {
+                    if (window.confirm(t('scopeResetConfirm'))) resetScope()
+                  },
+                }, t('scopeReset')),
+              ),
+            )
+          })()
+
+      if (editing !== null) {
+        return h(
+          'div',
+          { className: 'psx-root', ref: rootRef, 'data-wide': wide ? 'true' : 'false' },
+          h('style', null, styles),
+          editorNode,
+        )
+      }
 
       return h(
         'div',
