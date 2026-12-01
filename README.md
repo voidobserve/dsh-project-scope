@@ -54,7 +54,7 @@
 
 ## 状态
 
-当前 **0.2.x**：功能可用，但接口（占用的 slot `sidebar.workspaces`、读的 Client 服务、`localStorage` 键名）和安装方式都可能变，破坏性改动不保证向后兼容。
+当前 **0.6.x**：功能可用，但接口（占用的 slot `sidebar.workspaces`、读的 Client 服务、`localStorage` 键名）和安装方式都可能变，破坏性改动不保证向后兼容。
 
 ## 兼容性
 
