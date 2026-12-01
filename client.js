@@ -140,6 +140,7 @@ window.__ModuleLoader__.load({
       unpin: 'Unpin',
       rename: 'Rename',
       renameTitle: 'Rename session',
+      renameHint: 'Enter or click away to save, Esc to cancel',
       cancel: 'Cancel',
       save: 'Save',
       fork: 'Fork session',
@@ -190,6 +191,7 @@ window.__ModuleLoader__.load({
       unpin: '取消固定',
       rename: '重命名',
       renameTitle: '重命名会话',
+      renameHint: '回车或点击别处保存，Esc 取消',
       cancel: '取消',
       save: '保存',
       fork: '分叉会话',
@@ -550,6 +552,7 @@ window.__ModuleLoader__.load({
       const [renamingProject, setRenamingProject] = React.useState(null)
       const [projectDraft, setProjectDraft] = React.useState('')
       const rootRef = React.useRef(null)
+      const cancelEdit = React.useRef(false)
 
       React.useEffect(() => {
         let timer = null
@@ -818,6 +821,7 @@ window.__ModuleLoader__.load({
 
       const startRename = (row) => {
         setRowMenu(null)
+        cancelEdit.current = false
         setRenamingId(row.id)
         setRenameDraft(titleOf(row, ''))
       }
@@ -932,12 +936,19 @@ window.__ModuleLoader__.load({
         saveTitles(next)
       }
 
+      // An inline edit commits when it loses focus, like the VS Code sidebar; an
+      // empty value keeps the current name instead of clearing it.
       const renameProject = (project, name) => {
         if (!project) return
-        const next = { ...titles }
         const trimmed = String(name === undefined ? '' : name).trim()
-        if (trimmed === '') delete next[project.key]
-        else next[project.key] = trimmed
+        if (trimmed !== '') commitTitles({ ...titles, [project.key]: trimmed })
+        setRenamingProject(null)
+      }
+
+      const resetProjectTitle = (project) => {
+        if (!project) return
+        const next = { ...titles }
+        delete next[project.key]
         commitTitles(next)
         setRenamingProject(null)
       }
@@ -1005,8 +1016,17 @@ window.__ModuleLoader__.load({
               autoFocus: true,
               value: projectDraft,
               placeholder: t('scopeRename'),
+              title: t('renameHint'),
               'aria-label': t('scopeRename'),
               onChange: (event) => setProjectDraft(event.target.value),
+              onBlur: () => {
+                if (cancelEdit.current) {
+                  cancelEdit.current = false
+                  return
+                }
+                renameProject(selected, projectDraft)
+                setRenamingHeader(false)
+              },
               onKeyDown: (event) => {
                 if (event.key === 'Enter') {
                   event.preventDefault()
@@ -1015,10 +1035,10 @@ window.__ModuleLoader__.load({
                 }
                 if (event.key === 'Escape') {
                   event.preventDefault()
+                  cancelEdit.current = true
                   setRenamingHeader(false)
                 }
               },
-              onBlur: () => setRenamingHeader(false),
             })
           : h(
               'button',
@@ -1035,6 +1055,7 @@ window.__ModuleLoader__.load({
                 onDoubleClick: () => {
                   if (!selected) return
                   setMenuOpen(false)
+                  cancelEdit.current = false
                   setProjectDraft(selected.title || '')
                   setRenamingHeader(true)
                 },
@@ -1085,6 +1106,7 @@ window.__ModuleLoader__.load({
                 className: 'psx-menu-item',
                 onClick: () => {
                   setProjectMenu(false)
+                  cancelEdit.current = false
                   setProjectDraft(selected.title || '')
                   setRenamingHeader(true)
                 },
@@ -1125,7 +1147,7 @@ window.__ModuleLoader__.load({
                     className: 'psx-menu-item',
                     onClick: () => {
                       setProjectMenu(false)
-                      renameProject(selected, '')
+                      resetProjectTitle(selected)
                     },
                   }, t('scopeResetTitle'))
                 : null,
@@ -1256,8 +1278,16 @@ window.__ModuleLoader__.load({
                   h('input', {
                     autoFocus: true,
                     value: renameDraft,
+                    title: t('renameHint'),
                     'aria-label': t('renameTitle'),
                     onChange: (event) => setRenameDraft(event.target.value),
+                    onBlur: () => {
+                      if (cancelEdit.current) {
+                        cancelEdit.current = false
+                        return
+                      }
+                      void commitRename()
+                    },
                     onKeyDown: (event) => {
                       if (event.key === 'Enter') {
                         event.preventDefault()
@@ -1265,12 +1295,11 @@ window.__ModuleLoader__.load({
                       }
                       if (event.key === 'Escape') {
                         event.preventDefault()
+                        cancelEdit.current = true
                         setRenamingId(null)
                       }
                     },
                   }),
-                  h('button', { type: 'button', onClick: () => void commitRename() }, t('save')),
-                  h('button', { type: 'button', onClick: () => setRenamingId(null) }, t('cancel')),
                 )
               }
               const pinned = pinnedIds.indexOf(row.id) !== -1
@@ -1474,8 +1503,16 @@ window.__ModuleLoader__.load({
                               autoFocus: true,
                               value: projectDraft,
                               placeholder: t('scopeRename'),
+                              title: t('renameHint'),
                               'aria-label': t('scopeRename'),
                               onChange: (event) => setProjectDraft(event.target.value),
+                              onBlur: () => {
+                                if (cancelEdit.current) {
+                                  cancelEdit.current = false
+                                  return
+                                }
+                                renameProject(project, projectDraft)
+                              },
                               onKeyDown: (event) => {
                                 if (event.key === 'Enter') {
                                   event.preventDefault()
@@ -1483,12 +1520,11 @@ window.__ModuleLoader__.load({
                                 }
                                 if (event.key === 'Escape') {
                                   event.preventDefault()
+                                  cancelEdit.current = true
                                   setRenamingProject(null)
                                 }
                               },
                             }),
-                            h('button', { type: 'button', onClick: () => renameProject(project, projectDraft) }, t('save')),
-                            h('button', { type: 'button', onClick: () => setRenamingProject(null) }, t('cancel')),
                           )
                         : h(
                             'div',
@@ -1497,6 +1533,7 @@ window.__ModuleLoader__.load({
                               className: 'psx-scope-name',
                               title: (project.path || '') + ' · ' + t('scopeRenameHint'),
                               onDoubleClick: () => {
+                                cancelEdit.current = false
                                 setRenamingProject(project.key)
                                 setProjectDraft(project.title || '')
                               },
@@ -1510,6 +1547,7 @@ window.__ModuleLoader__.load({
                               title: t('scopeRename'),
                               'aria-label': t('scopeRename'),
                               onClick: () => {
+                                cancelEdit.current = false
                                 setRenamingProject(project.key)
                                 setProjectDraft(project.title || '')
                               },
@@ -1591,7 +1629,7 @@ window.__ModuleLoader__.load({
       // service degrades the panel instead of silently skipping apply entirely.
       inject: ['slots', 'locale'],
       apply(ctx) {
-        console.info('[project-scope] applying 0.5.0')
+        console.info('[project-scope] applying 0.6.0')
         ctx.effect(() => ctx.locale.register(NS, { en, zh }), 'project-scope: dictionaries')
         ctx.slots.inject('sidebar.workspaces', () => {
           try {

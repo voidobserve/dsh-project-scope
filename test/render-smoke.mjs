@@ -514,10 +514,32 @@ check('renames a project from the assignment panel', () => {
   const input = findBy(app.renderTree(), (node) => node.type === 'input' && String(node.props['aria-label'] || '') === 'scopeRename')
   if (input === null) throw new Error('rename input did not open')
   input.props.onChange({ target: { value: '我的工程' } })
-  const save = findBy(app.renderTree(), (node) => node.type === 'button' && collectText(node).join('') === 'save')
-  clickNode(save, 'save project name')
+  const fresh = findBy(app.renderTree(), (node) => node.type === 'input' && String(node.props['aria-label'] || '') === 'scopeRename')
+  fresh.props.onKeyDown({ key: 'Enter', preventDefault() {} })
   const text = collectText(app.renderTree()).join(' | ')
   if (!text.includes('我的工程')) throw new Error('project title did not change: ' + text.slice(-300))
+})
+
+await acheck('commits a session rename when the field loses focus', async () => {
+  storage.clear()
+  const renames = []
+  const services = makeServices()
+  services.sessions.using = async (id, _options, operation) =>
+    operation({ binding: { session: { rename: async (title) => { renames.push({ id, title }) } } } })
+  const app = mount(services)
+  const row = findBy(app.renderTree(), (node) => hasClass(node, 'psx-row') && node.props.title === 'root session')
+  if (row === null) throw new Error('session row not found')
+  row.props.onDoubleClick()
+  let input = findBy(app.renderTree(), (node) => node.type === 'input' && String(node.props['aria-label'] || '') === 'renameTitle')
+  if (input === null) throw new Error('double-click did not open the rename field')
+  input.props.onChange({ target: { value: '重命名后的会话' } })
+  input = findBy(app.renderTree(), (node) => node.type === 'input' && String(node.props['aria-label'] || '') === 'renameTitle')
+  input.props.onBlur()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  if (renames.length !== 1) throw new Error('blur did not commit the rename: ' + JSON.stringify(renames))
+  if (renames[0].title !== '重命名后的会话') throw new Error('committed the wrong title: ' + renames[0].title)
+  const text = collectText(app.renderTree()).join(' | ')
+  if (text.includes('renameTitle')) throw new Error('the rename field is still open after blur')
 })
 
 check('renames the current project from the header menu', () => {
