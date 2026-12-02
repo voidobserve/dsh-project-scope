@@ -636,6 +636,27 @@ window.__ModuleLoader__.load({
         }
       }, [ctx])
 
+      React.useEffect(() => {
+        if (!menuOpen) setFilter('')
+      }, [menuOpen])
+
+      // The sidebar owns wheel handling for its own scroller, so the menu list
+      // scrolls itself and stops the event from reaching that handler.
+      const bindMenuScroll = (node) => {
+        if (!node || node.__psxWheel === true) return
+        node.__psxWheel = true
+        node.addEventListener('wheel', (event) => {
+          if (node.scrollHeight <= node.clientHeight) return
+          const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? node.clientHeight : 1
+          const max = node.scrollHeight - node.clientHeight
+          const next = Math.max(0, Math.min(max, node.scrollTop + event.deltaY * unit))
+          if (next === node.scrollTop) return
+          node.scrollTop = next
+          event.preventDefault()
+          event.stopPropagation()
+        }, { passive: false })
+      }
+
       const workspaces = workspaceRows(workspacesSnapshot)
       const projects = React.useMemo(
         () => groupProjects(workspaces, rules, sessionRules, titles),
@@ -1217,7 +1238,7 @@ window.__ModuleLoader__.load({
               }),
               h(
                 'div',
-                { className: 'psx-menu-list' },
+                { className: 'psx-menu-list', ref: bindMenuScroll },
                 orderedProjects.length === 0
                   ? h('div', { className: 'psx-empty' }, t('switcherEmpty'))
                   : orderedProjects
@@ -1684,7 +1705,7 @@ window.__ModuleLoader__.load({
       // service degrades the panel instead of silently skipping apply entirely.
       inject: ['slots', 'locale'],
       apply(ctx) {
-        console.info('[project-scope] applying 0.7.1')
+        console.info('[project-scope] applying 0.7.2')
         ctx.effect(() => ctx.locale.register(NS, { en, zh }), 'project-scope: dictionaries')
         ctx.slots.inject('sidebar.workspaces', () => {
           try {
