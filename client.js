@@ -418,8 +418,16 @@ window.__ModuleLoader__.load({
 .psx-caret { flex: none; opacity: 0.6; }
 .psx-count { flex: none; font-size: 12px; color: var(--dsw-alias-label-tertiary, #8b98a9); }
 .psx-menu { position: absolute; z-index: 60; top: 32px; left: 4px; right: 4px; margin-top: 4px; padding: 4px; box-sizing: border-box; display: flex; flex-direction: column; gap: 0; border: 0; border-radius: var(--dsw-radius-lg, 10px); background: var(--dsw-specific-menu, #1b2330); backdrop-filter: var(--dsw-menu-backdrop-filter, none); box-shadow: var(--dsw-elevation-prominent, 0 12px 32px rgba(0,0,0,0.35)); --dsw-elevation-stroke-color: var(--dsw-alias-border-l1, rgba(255,255,255,0.1)); max-height: 60vh; overflow: hidden; overscroll-behavior: contain; }
-.psx-menu-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: none; }
-.psx-menu-list::-webkit-scrollbar { width: 0; height: 0; }
+.psx-menu-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
+.psx-menu-list::-webkit-scrollbar { width: 10px; height: 0; }
+.psx-menu-list::-webkit-scrollbar-track { background: transparent; }
+.psx-menu-list::-webkit-scrollbar-thumb { background: var(--dsw-alias-border-l2, rgba(255,255,255,0.20)); border-radius: 999px; border: 2px solid transparent; background-clip: padding-box; }
+.psx-menu-list::-webkit-scrollbar-thumb:hover { background: var(--dsw-alias-border-l3, rgba(255,255,255,0.34)); background-clip: padding-box; }
+.psx-list.psx-panel-list { scrollbar-width: auto; }
+.psx-list.psx-panel-list::-webkit-scrollbar { width: 10px; height: 0; }
+.psx-list.psx-panel-list::-webkit-scrollbar-track { background: transparent; }
+.psx-list.psx-panel-list::-webkit-scrollbar-thumb { background: var(--dsw-alias-border-l2, rgba(255,255,255,0.20)); border-radius: 999px; border: 2px solid transparent; background-clip: padding-box; }
+.psx-list.psx-panel-list::-webkit-scrollbar-thumb:hover { background: var(--dsw-alias-border-l3, rgba(255,255,255,0.34)); background-clip: padding-box; }
 .psx-menu-filter { flex: none; width: 100%; box-sizing: border-box; height: 32px; margin-bottom: 4px; padding: 0 8px; border: 0.5px solid var(--dsw-alias-border-l4, rgba(255,255,255,0.12)); border-radius: var(--dsw-radius-md, 8px); background: transparent; color: var(--dsw-alias-label-primary, #e6edf3); font: inherit; font-size: 13px; outline: none; }
 .psx-menu-filter:focus, .psx-menu-filter:focus-visible { outline: none; border-color: var(--dsw-alias-border-l2, rgba(255,255,255,0.24)); box-shadow: none; }
 .psx-menu-row { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 34px; padding: 6px 4px 6px 8px; box-sizing: border-box; border: 0; border-radius: var(--dsw-radius-md, 8px); background: transparent; color: var(--dsw-alias-label-primary, #e6edf3); font: inherit; font-size: 13px; line-height: 20px; cursor: pointer; text-align: left; }
@@ -1526,7 +1534,7 @@ window.__ModuleLoader__.load({
                 ),
                 h(
                   'div',
-                  { className: 'psx-list', role: 'list' },
+                  { className: 'psx-list psx-panel-list', role: 'list', ref: bindMenuScroll },
                   targets.length === 0
                     ? h('div', { className: 'psx-empty' }, t('scopeEmpty'))
                     : targets.map((project) => h(
@@ -1557,7 +1565,7 @@ window.__ModuleLoader__.load({
               ),
               h(
                 'div',
-                { className: 'psx-list', role: 'list' },
+                { className: 'psx-list psx-panel-list', role: 'list', ref: bindMenuScroll },
                 orderedProjects.length === 0
                   ? h('div', { className: 'psx-empty' }, t('scopeEmpty'))
                   : orderedProjects.map((project) => h(
@@ -1705,7 +1713,7 @@ window.__ModuleLoader__.load({
       // service degrades the panel instead of silently skipping apply entirely.
       inject: ['slots', 'locale'],
       apply(ctx) {
-        console.info('[project-scope] applying 0.7.2')
+        console.info('[project-scope] applying 0.7.3')
         ctx.effect(() => ctx.locale.register(NS, { en, zh }), 'project-scope: dictionaries')
         ctx.slots.inject('sidebar.workspaces', () => {
           try {
