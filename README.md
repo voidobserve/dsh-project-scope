@@ -4,6 +4,7 @@
 
 - 仓库：<https://github.com/voidobserve/dsh-project-scope>
 - npm：尚未发布
+- 更新记录：[CHANGELOG.md](CHANGELOG.md)
 
 ![侧边栏：左边是打开状态的工程切换器，右边是单个工程的会话列表（示意图）](docs/demo.png)
 
