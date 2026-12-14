@@ -200,6 +200,11 @@ function makeContext(services) {
         return () => {}
       },
     },
+    // Read lazily: cordis throws when an un-injected service is read, so a test
+    // that wants to reproduce that must fail here, on access, not on construction.
+    get remote() {
+      return services.remote
+    },
     get: (name) => services[name],
   }
 }
@@ -558,15 +563,17 @@ check('renames the current project from the header menu', () => {
   if (!text.includes('改过的名字')) throw new Error('header rename did not apply: ' + text.slice(-200))
 })
 
-await acheck('opens the project folder through the session remote', async () => {
+await acheck('opens the project folder through the desktop files remote', async () => {
   storage.clear()
   const calls = []
   const services = makeServices()
-  services.session = {
-    canOpenWorkspacePath: async () => ({ ok: true, value: true }),
-    openWorkspacePath: async (request) => {
+  // The optional accessor is the primary path: a plugin that never declared
+  // `remote` must not touch it as a property.
+  services['remote.desktopFiles'] = {
+    canOpen: async () => ({ ok: true, value: true }),
+    open: async (request) => {
       calls.push(request)
-      return { ok: true, value: null }
+      return { ok: true, value: { opened: true } }
     },
   }
   const app = mount(services)
@@ -578,9 +585,68 @@ await acheck('opens the project folder through the session remote', async () => 
   if (item === null) throw new Error('reveal item missing from the project menu')
   clickNode(item, 'reveal')
   await new Promise((resolve) => setTimeout(resolve, 0))
-  if (calls.length !== 1) throw new Error('expected one openWorkspacePath call, got ' + calls.length)
+  if (calls.length !== 1) throw new Error('expected one desktopFiles.open call, got ' + calls.length)
   if (calls[0].action !== 'reveal') throw new Error('expected a reveal request: ' + JSON.stringify(calls[0]))
   if (calls[0].path !== 'D:\\project\\demo') throw new Error('wrong folder: ' + calls[0].path)
+})
+
+await acheck('falls back to opening the folder when reveal is refused', async () => {
+  storage.clear()
+  const calls = []
+  const services = makeServices()
+  services.remote = {
+    desktopFiles: {
+      canOpen: async () => ({ ok: true, value: true }),
+      open: async (request) => {
+        calls.push(request)
+        return request.action === 'reveal'
+          ? { ok: false, error: { code: 'gateway/bad-request', message: 'no file manager' } }
+          : { ok: true, value: { opened: true } }
+      },
+    },
+  }
+  const app = mount(services)
+  app.renderTree()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  clickNode(findBy(app.renderTree(), (node) => hasClass(node, 'psx-manage')), 'project menu')
+  const item = findBy(app.renderTree(), (node) => hasClass(node, 'psx-menu-item') && collectText(node).join('') === 'scopeReveal')
+  if (item === null) throw new Error('reveal item missing from the project menu')
+  clickNode(item, 'reveal')
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  if (calls.length !== 2) throw new Error('expected a reveal then an open, got ' + JSON.stringify(calls))
+  if (calls[1].action !== undefined) throw new Error('the fallback must not ask for a reveal: ' + JSON.stringify(calls[1]))
+  if (calls[1].path !== 'D:\\project\\demo') throw new Error('wrong fallback folder: ' + calls[1].path)
+})
+
+await acheck('hides the reveal action without a desktop files remote', async () => {
+  storage.clear()
+  const app = mount(makeServices())
+  app.renderTree()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  clickNode(findBy(app.renderTree(), (node) => hasClass(node, 'psx-manage')), 'project menu')
+  const item = findBy(app.renderTree(), (node) => hasClass(node, 'psx-menu-item') && collectText(node).join('') === 'scopeReveal')
+  if (item !== null) throw new Error('the reveal item must stay hidden without the remote')
+})
+
+// Regression guard: reading an un-injected `remote` throws in cordis, and a throw
+// inside the mount effect used to take the whole sidebar entry down with it.
+await acheck('keeps rendering when reading the remote service throws', async () => {
+  storage.clear()
+  const services = makeServices()
+  Object.defineProperty(services, 'remote', {
+    configurable: true,
+    get() {
+      throw new Error('Cannot read service "remote": not injected')
+    },
+  })
+  const app = mount(services)
+  app.renderTree()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  const rendered = collectText(app.renderTree()).join(' | ')
+  if (rendered.includes('render error')) throw new Error('panel fell into its error box: ' + rendered.slice(0, 200))
+  clickNode(findBy(app.renderTree(), (node) => hasClass(node, 'psx-manage')), 'project menu')
+  const item = findBy(app.renderTree(), (node) => hasClass(node, 'psx-menu-item') && collectText(node).join('') === 'scopeReveal')
+  if (item !== null) throw new Error('the reveal item must stay hidden while the remote throws')
 })
 
 await acheck('removes a project registration without deleting anything', async () => {

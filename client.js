@@ -1,12 +1,15 @@
 // Sidebar surface: one project at a time, with a project switcher on top.
 //
-// Contract notes (verified against the installed 0.2.2-rc.5 bundles):
+// Contract notes (verified against the installed 0.3.0-rc.1 bundles):
 // - `sidebar.workspaces` is a root-scoped `single` slot; this plugin occupies it
 //   instead of the shipped Workspace browser. Disabling the plugin restores that
 //   browser, because the slot falls back to its other registrant.
 // - Data comes from the Client services `sessions` and `workspaces`, whose `list`
 //   members are snapshot stores: `{ getSnapshot(), subscribe(fn) }`.
 // - Navigation, pinning and unarchiving go through the `uiWorkspace` service.
+// - Revealing a folder in the native file manager goes through the Client-callable
+//   Host entry point `ctx.remote.desktopFiles` (`canOpen`, `open`); the old Client
+//   service `session.openWorkspacePath` was replaced by it in 0.3.0.
 
 window.__ModuleLoader__.load({
   id: 'dsh-project-scope',
@@ -408,17 +411,17 @@ window.__ModuleLoader__.load({
     }
 
     const styles = `
-.psx-root { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; box-sizing: border-box; }
+.psx-root { --psx-popup-bleed: 6px; position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; box-sizing: border-box; }
 .psx-root[data-wide="true"] { flex: none; max-height: 100cqh; }
-.psx-switcher { flex: 1; min-width: 0; display: flex; align-items: center; gap: 0; height: 32px; box-sizing: border-box; padding: 0 8px; padding-inline-start: calc(var(--dsh-sidebar-row-padding, 12px) - var(--dsh-sidebar-paint-inset, 3px)); border: 0; border-radius: var(--dsw-radius-md, 8px); background: transparent; color: var(--dsw-alias-label-primary, #e6edf3); font: inherit; font-size: 13px; cursor: pointer; text-align: left; }
-.psx-newinline { flex: none; width: 24px; height: 24px; margin-right: 2px; }
+.psx-switcher { position: relative; z-index: 80; flex: 1; min-width: 0; display: flex; align-items: center; gap: 0; height: 32px; box-sizing: border-box; padding: 0 8px; padding-inline-start: calc(var(--dsh-sidebar-row-padding, 12px) - var(--dsh-sidebar-paint-inset, 3px)); border: 0; border-radius: var(--dsw-radius-md, 8px); background: transparent; color: var(--dsw-alias-label-primary, #e6edf3); font: inherit; font-size: 13px; cursor: pointer; text-align: left; }
+.psx-newinline { position: relative; z-index: 80; flex: none; width: 24px; height: 24px; margin-right: 2px; }
 .psx-newinline:disabled { opacity: 0.4; cursor: default; }
 .psx-switcher:hover, .psx-switcher[aria-expanded="true"] { background: var(--dsw-alias-interactive-bg-hover, rgba(255,255,255,0.07)); }
 .psx-switcher-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 0 6px 0 var(--dsh-sidebar-label-gap, 6px); }
 .psx-caret { flex: none; opacity: 0.6; }
 .psx-count { flex: none; font-size: 12px; color: var(--dsw-alias-label-tertiary, #8b98a9); }
-.psx-menu { position: absolute; z-index: 60; top: 32px; left: 4px; right: 4px; margin-top: 4px; padding: 4px; box-sizing: border-box; display: flex; flex-direction: column; gap: 0; border: 0; border-radius: var(--dsw-radius-lg, 10px); background: var(--dsw-specific-menu, #1b2330); backdrop-filter: var(--dsw-menu-backdrop-filter, none); box-shadow: var(--dsw-elevation-prominent, 0 12px 32px rgba(0,0,0,0.35)); --dsw-elevation-stroke-color: var(--dsw-alias-border-l1, rgba(255,255,255,0.1)); max-height: 60vh; overflow: hidden; overscroll-behavior: contain; }
-.psx-menu-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
+.psx-menu { --psx-menu-scrollbar: 10px; position: absolute; z-index: 60; top: 32px; left: calc(-1 * var(--psx-popup-bleed, 6px)); right: calc(-1 * var(--psx-popup-bleed, 6px)); margin-top: 4px; padding: 4px; box-sizing: border-box; display: flex; flex-direction: column; gap: 0; border: 0; border-radius: var(--dsw-radius-lg, 10px); background: var(--dsw-specific-menu, #1b2330); backdrop-filter: var(--dsw-menu-backdrop-filter, none); box-shadow: var(--dsw-elevation-prominent, 0 12px 32px rgba(0,0,0,0.35)); --dsw-elevation-stroke-color: var(--dsw-alias-border-l1, rgba(255,255,255,0.1)); max-height: 60vh; overflow: hidden; overscroll-behavior: contain; }
+.psx-menu-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .psx-menu-list::-webkit-scrollbar { width: 10px; height: 0; }
 .psx-menu-list::-webkit-scrollbar-track { background: transparent; }
 .psx-menu-list::-webkit-scrollbar-thumb { background: var(--dsw-alias-border-l2, rgba(255,255,255,0.20)); border-radius: 999px; border: 2px solid transparent; background-clip: padding-box; }
@@ -433,7 +436,7 @@ window.__ModuleLoader__.load({
 .psx-menu-row { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 34px; padding: 6px 4px 6px 8px; box-sizing: border-box; border: 0; border-radius: var(--dsw-radius-md, 8px); background: transparent; color: var(--dsw-alias-label-primary, #e6edf3); font: inherit; font-size: 13px; line-height: 20px; cursor: pointer; text-align: left; }
 .psx-star { flex: none; width: 22px; height: 22px; }
 .psx-star[aria-pressed="true"] { color: var(--dsw-alias-brand-primary, #e0a33a); }
-.psx-menu-filter { width: 100%; box-sizing: border-box; height: 32px; margin-bottom: 4px; padding: 0 8px; border: 0.5px solid var(--dsw-alias-border-l4, rgba(255,255,255,0.12)); border-radius: var(--dsw-radius-md, 8px); background: transparent; color: var(--dsw-alias-label-primary, #e6edf3); font: inherit; font-size: 13px; }
+.psx-menu-filter { width: calc(100% - var(--psx-menu-scrollbar, 10px)); box-sizing: border-box; height: 32px; margin-bottom: 4px; padding: 0 8px; border: 0.5px solid var(--dsw-alias-border-l4, rgba(255,255,255,0.12)); border-radius: var(--dsw-radius-md, 8px); background: transparent; color: var(--dsw-alias-label-primary, #e6edf3); font: inherit; font-size: 13px; }
 .psx-menu-row:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(255,255,255,0.07)); }
 .psx-menu-row[data-selected="true"] { background: var(--dsw-alias-interactive-bg-hover, rgba(255,255,255,0.07)); }
 .psx-menu-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -471,13 +474,13 @@ window.__ModuleLoader__.load({
 .psx-spinner::before { content: ''; width: 10px; height: 10px; border-radius: 50%; border: 1.6px solid var(--dsw-alias-label-tertiary, #8b98a9); border-top-color: transparent; animation: psx-spin 0.9s linear infinite; }
 @keyframes psx-spin { to { transform: rotate(360deg); } }
 .psx-row[data-archived="true"] .psx-title { color: var(--dsw-alias-label-caption, #6f7d8f); }
-.psx-rowmenu { position: absolute; z-index: 70; left: 4px; right: 4px; padding: 4px; box-sizing: border-box; display: flex; flex-direction: column; gap: 0; border: 0; border-radius: var(--dsw-radius-lg, 10px); background: var(--dsw-specific-menu, #1b2330); backdrop-filter: var(--dsw-menu-backdrop-filter, none); box-shadow: var(--dsw-elevation-prominent, 0 12px 28px rgba(0,0,0,0.38)); --dsw-elevation-stroke-color: var(--dsw-alias-border-l1, rgba(255,255,255,0.1)); }
+.psx-rowmenu { position: absolute; z-index: 70; left: calc(-1 * var(--psx-popup-bleed, 6px)); right: calc(-1 * var(--psx-popup-bleed, 6px)); padding: 4px; box-sizing: border-box; display: flex; flex-direction: column; gap: 0; border: 0; border-radius: var(--dsw-radius-lg, 10px); background: var(--dsw-specific-menu, #1b2330); backdrop-filter: var(--dsw-menu-backdrop-filter, none); box-shadow: var(--dsw-elevation-prominent, 0 12px 28px rgba(0,0,0,0.38)); --dsw-elevation-stroke-color: var(--dsw-alias-border-l1, rgba(255,255,255,0.1)); }
 .psx-menu-item { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 34px; padding: 6px 8px; border: 0; border-radius: var(--dsw-radius-md, 8px); background: transparent; color: var(--dsw-alias-label-primary, #e6edf3); font: inherit; font-size: 13px; line-height: 20px; text-align: left; cursor: pointer; white-space: nowrap; box-sizing: border-box; }
 .psx-menu-item:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(255,255,255,0.07)); }
 .psx-ghost { height: 32px; padding: 0 8px; border: 0; border-radius: var(--dsw-radius-md, 8px); background: transparent; color: var(--dsw-alias-label-tertiary, #8b98a9); font: inherit; font-size: 12px; cursor: pointer; }
 .psx-ghost:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(255,255,255,0.07)); color: var(--dsw-alias-label-primary, #e6edf3); }
 .psx-menu-sep { height: 1px; margin: 4px 8px; background: var(--dsw-alias-border-l1, rgba(255,255,255,0.08)); }
-.psx-editor { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.psx-editor { position: relative; z-index: 70; display: flex; flex-direction: column; flex: 1; min-height: 0; margin-inline-start: var(--psx-popup-bleed, 6px); margin-inline-end: calc(-1 * var(--psx-popup-bleed, 6px)); }
 .psx-editor-head { display: flex; align-items: center; gap: 2px; height: 32px; padding-inline-start: calc(var(--dsh-sidebar-row-padding, 12px) - var(--dsh-sidebar-paint-inset, 3px)); }
 .psx-editor-title { flex: 1; min-width: 0; font-size: 13px; color: var(--dsw-alias-label-primary, #e6edf3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-inline-start: var(--dsh-sidebar-label-gap, 6px); }
 .psx-scope-group { margin-bottom: 2px; }
@@ -488,8 +491,8 @@ window.__ModuleLoader__.load({
 .psx-scope-path { flex: 1; min-width: 0; font-size: 12px; color: var(--dsw-alias-label-tertiary, #8b98a9); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .psx-merge { height: 24px; padding: 0 6px; }
 .psx-header-input { flex: 1; min-width: 0; height: 26px; margin: 0 2px; padding: 0 6px; box-sizing: border-box; border: 0.5px solid var(--dsw-alias-border-l4, rgba(255,255,255,0.18)); border-radius: var(--dsw-radius-sm, 6px); background: transparent; color: var(--dsw-alias-label-primary, #e6edf3); font: inherit; font-size: 13px; }
-.psx-manage { flex: none; margin-right: 2px; }
-.psx-projectmenu { position: absolute; z-index: 65; top: 34px; right: 4px; min-width: 170px; padding: 4px; box-sizing: border-box; display: flex; flex-direction: column; border: 0; border-radius: var(--dsw-radius-lg, 10px); background: var(--dsw-specific-menu, #1b2330); backdrop-filter: var(--dsw-menu-backdrop-filter, none); box-shadow: var(--dsw-elevation-prominent, 0 12px 28px rgba(0,0,0,0.38)); --dsw-elevation-stroke-color: var(--dsw-alias-border-l1, rgba(255,255,255,0.1)); }
+.psx-manage { position: relative; z-index: 80; flex: none; margin-right: 2px; }
+.psx-projectmenu { position: absolute; z-index: 65; top: 34px; left: calc(-1 * var(--psx-popup-bleed, 6px)); right: calc(-1 * var(--psx-popup-bleed, 6px)); padding: 4px; box-sizing: border-box; display: flex; flex-direction: column; border: 0; border-radius: var(--dsw-radius-lg, 10px); background: var(--dsw-specific-menu, #1b2330); backdrop-filter: var(--dsw-menu-backdrop-filter, none); box-shadow: var(--dsw-elevation-prominent, 0 12px 28px rgba(0,0,0,0.38)); --dsw-elevation-stroke-color: var(--dsw-alias-border-l1, rgba(255,255,255,0.1)); }
 `
 
     // ------------------------------------------------------------- component
@@ -516,6 +519,34 @@ window.__ModuleLoader__.load({
           'project-scope render error:\n' + detail,
         )
       }
+    }
+
+    /**
+     * The `desktopFiles` Remote: the Client-callable Host entry point that reveals
+     * or opens one Host path in the native file manager.
+     *
+     * Read through the optional accessor, never through `ctx.remote`: this plugin
+     * does not declare `remote` in its `inject`, and reading an un-injected service
+     * as a property throws. A throw inside the mount effect would take the whole
+     * entry down, so every read here is optional and guarded; undefined simply keeps
+     * the reveal action hidden on a deployment without a native desktop.
+     */
+    function desktopFilesRemote(ctx) {
+      if (ctx === undefined || ctx === null) return undefined
+      let desktopFiles
+      try {
+        desktopFiles = typeof ctx.get === 'function' ? ctx.get('remote.desktopFiles') : undefined
+      } catch {
+        desktopFiles = undefined
+      }
+      if (desktopFiles === undefined) {
+        try {
+          desktopFiles = ctx.remote === undefined ? undefined : ctx.remote.desktopFiles
+        } catch {
+          desktopFiles = undefined
+        }
+      }
+      return desktopFiles && typeof desktopFiles.canOpen === 'function' ? desktopFiles : undefined
     }
 
     function renderScope(props) {
@@ -622,23 +653,28 @@ window.__ModuleLoader__.load({
         }
       }, [menuOpen, rowMenu, editing, projectMenu])
 
-      // The Session Remote can hand a Host path to the desktop's file manager;
+      // The desktopFiles Remote can hand a Host path to the native file manager;
       // a browser-only deployment reports false, so the action stays hidden.
       React.useEffect(() => {
-        const sessionService = ctx && ctx.get('session')
-        if (!sessionService || typeof sessionService.canOpenWorkspacePath !== 'function') {
-          setCanReveal(false)
-          return undefined
-        }
         let cancelled = false
-        Promise.resolve()
-          .then(() => sessionService.canOpenWorkspacePath())
-          .then((result) => {
-            if (!cancelled) setCanReveal(Boolean(result && result.ok && result.value))
-          })
-          .catch(() => {
+        try {
+          const desktopFiles = desktopFilesRemote(ctx)
+          if (desktopFiles === undefined) {
             if (!cancelled) setCanReveal(false)
-          })
+            return undefined
+          }
+          Promise.resolve()
+            .then(() => desktopFiles.canOpen())
+            .then((result) => {
+              if (!cancelled) setCanReveal(Boolean(result && result.ok && result.value))
+            })
+            .catch(() => {
+              if (!cancelled) setCanReveal(false)
+            })
+        } catch {
+          // An unreadable remote must never break the panel; just hide the action.
+          if (!cancelled) setCanReveal(false)
+        }
         return () => {
           cancelled = true
         }
@@ -1045,15 +1081,16 @@ window.__ModuleLoader__.load({
       }
 
       // Hand the project root to the desktop: reveal first (file manager), then
-      // fall back to the remembered application for that directory.
+      // fall back to opening the folder with its default handler.
       const revealProject = async (project) => {
         if (!project || !project.path) return
-        const sessionService = ctx && ctx.get('session')
-        if (!sessionService || typeof sessionService.openWorkspacePath !== 'function') return
+        const desktopFiles = desktopFilesRemote(ctx)
+        if (desktopFiles === undefined) return
         try {
-          const revealed = await sessionService.openWorkspacePath({ path: project.path, action: 'reveal' })
+          const revealed = await desktopFiles.open({ path: project.path, action: 'reveal' })
           if (revealed && revealed.ok) return
-          await sessionService.openWorkspacePath({ path: project.path })
+          const opened = await desktopFiles.open({ path: project.path })
+          if (opened && opened.ok) return
         } catch (error) {
           console.warn('[project-scope] could not open that folder', error)
         }
@@ -1067,7 +1104,7 @@ window.__ModuleLoader__.load({
         setRenamingId(null)
         if (!id || title === '') return
         try {
-          await sessionsService.using(id, { source: 'workspaceOperation' }, (reference) => reference.binding.session.rename(title))
+          await sessionsService.using(id, { source: 'controllerOperation' }, (reference) => reference.binding.session.rename(title))
         } catch (error) {
           console.warn('[project-scope] rename failed', error)
         }
@@ -1120,6 +1157,7 @@ window.__ModuleLoader__.load({
                 title: selected ? (selected.path || selected.title) + ' · ' + t('scopeRenameHint') : t('switcherLabel'),
                 onClick: () => {
                   setProjectMenu(false)
+                  setRowMenu(null)
                   setMenuOpen((open) => !open)
                 },
                 onDoubleClick: () => {
@@ -1160,8 +1198,11 @@ window.__ModuleLoader__.load({
             disabled: !selected,
             onClick: () => {
               setMenuOpen(false)
-              setProjectMenu((open) => !open)
+              setRowMenu(null)
+              setProjectMenu(!projectMenu)
             },
+            // The trigger is single-click only: never let a double-click start rename.
+            onDoubleClick: (event) => event.preventDefault(),
           },
           h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, 'aria-hidden': true },
             h('path', { d: 'M3 5h10M3 10h10', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' })),
@@ -1169,7 +1210,18 @@ window.__ModuleLoader__.load({
         projectMenu && selected
           ? h(
               'div',
-              { className: 'psx-projectmenu', role: 'menu' },
+              {
+                className: 'psx-projectmenu',
+                role: 'menu',
+                // Capture phase: the second click of a double-click on the trigger
+                // only closes the menu; it never reaches a row handler.
+                onClickCapture: (event) => {
+                  if ((event && event.detail) < 2) return
+                  event.preventDefault()
+                  event.stopPropagation()
+                  setProjectMenu(false)
+                },
+              },
               h('button', {
                 type: 'button',
                 role: 'menuitem',
@@ -1713,7 +1765,7 @@ window.__ModuleLoader__.load({
       // service degrades the panel instead of silently skipping apply entirely.
       inject: ['slots', 'locale'],
       apply(ctx) {
-        console.info('[project-scope] applying 0.7.3')
+        console.info('[project-scope] applying 0.7.4')
         ctx.effect(() => ctx.locale.register(NS, { en, zh }), 'project-scope: dictionaries')
         ctx.slots.inject('sidebar.workspaces', () => {
           try {
