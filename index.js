@@ -1,3 +1,7 @@
-// Host side of dsh-project-scope: the sidebar surface is implemented entirely in
-// client.js, so this row only has to exist to make the bundle resolvable.
-export function apply() {}
+// Host side of dsh-project-scope: registers the read-only diagnostics bridge
+// and the project_scope_doctor tool. The sidebar surface lives in client.js.
+import { registerHost } from './src/host/index.mjs'
+
+export function apply(ctx) {
+  registerHost(ctx)
+}

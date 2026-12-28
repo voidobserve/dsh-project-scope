@@ -215,6 +215,7 @@ let registered = null
 
 function collectText(node, out = []) {
   if (node === null || node === undefined || node === false) return out
+  if (node.type === 'style') return out
   if (typeof node === 'string' || typeof node === 'number') {
     out.push(String(node))
     return out
@@ -254,7 +255,7 @@ function renderScenario(name, { services, props } = {}) {
   return text
 }
 
-function mount(services) {
+function mount(services, extraProps = {}) {
   const ctx = makeContext(services)
   registered = null
   const plugin = captured.factory(fakeRequire)
@@ -264,6 +265,7 @@ function mount(services) {
     wide: true,
     useSectionScroller: () => ({ bindScrollerRef: () => {} }),
     useSessionStatus: (selector) => selector(new Map()),
+    ...extraProps,
   }
   hookValues = []
   return {
@@ -321,6 +323,35 @@ function hasClass(node, name) {
   return String((node.props && node.props.className) || '').indexOf(name) !== -1
 }
 
+function hasExactClass(node, name) {
+  return String((node.props && node.props.className) || '').split(/\s+/).includes(name)
+}
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+function pressAltArrow(node, key) {
+  if (!node || !node.props || typeof node.props.onKeyDown !== 'function') throw new Error('row is not keyboard-handled')
+  node.props.onKeyDown({
+    altKey: true,
+    key,
+    target: node,
+    currentTarget: node,
+    preventDefault() {},
+    stopPropagation() {},
+  })
+}
+
+function projectRows(app) {
+  return findAll(app.renderTree(), (node) => hasClass(node, 'psx-menu-row')).map((node) => node.props.title)
+}
+
+function addDemoSession(services, workspaceIndex, id, title, updatedAt) {
+  const snapshot = services.workspaces.list.getSnapshot()
+  snapshot.items[workspaceIndex].sessionIds.push(id)
+  services.sessions.list.getSnapshot().ids.push(id)
+  services.sessions.list.getSnapshot().byId[id] = session(id, title, updatedAt)
+}
+
 // -------------------------------------------------------------------- checks
 
 const failures = []
@@ -353,8 +384,19 @@ check('renders with sessions, workspaces and a merged project', () => {
   if (!text.includes('root session')) throw new Error('session row missing from render')
 })
 
-check('renders when session data is unavailable', () => {
-  renderScenario('no-sessions', { services: makeServices({ withSessions: false }) })
+check('leaves the slot unregistered when a required service is unavailable', () => {
+  const originalError = console.error
+  console.error = () => {}
+  try {
+    const services = makeServices({ withSessions: false })
+    const ctx = makeContext(services)
+    registered = null
+    const plugin = captured.factory(fakeRequire)
+    plugin.apply(ctx)
+    if (registered !== null) throw new Error('the plugin must not occupy the sidebar without its core services')
+  } finally {
+    console.error = originalError
+  }
 })
 
 check('follows the open conversation into its own project', () => {
@@ -482,7 +524,7 @@ check('opens the assignment panel and lists members', () => {
   const app = mount(makeServices())
   clickNode(findBy(app.renderTree(), (node) => hasClass(node, 'psx-switcher')), 'switcher')
   // The locale stub returns keys, so the panel is found by its key, not by text.
-  const entry = findBy(app.renderTree(), (node) => hasClass(node, 'psx-menu-row') && collectText(node).join('').includes('scopeTitle'))
+  const entry = findBy(app.renderTree(), (node) => hasClass(node, 'psx-ghost') && collectText(node).join('').includes('scopeTitle'))
   clickNode(entry, 'assignment entry')
   const tree = app.renderTree()
   const text = collectText(tree).join(' | ')
@@ -513,7 +555,7 @@ check('renames a project from the assignment panel', () => {
   storage.clear()
   const app = mount(makeServices())
   clickNode(findBy(app.renderTree(), (node) => hasClass(node, 'psx-switcher')), 'switcher')
-  clickNode(findBy(app.renderTree(), (node) => hasClass(node, 'psx-menu-row') && collectText(node).join('').includes('scopeTitle')), 'assignment entry')
+  clickNode(findBy(app.renderTree(), (node) => hasClass(node, 'psx-ghost') && collectText(node).join('').includes('scopeTitle')), 'assignment entry')
   const pencil = findBy(app.renderTree(), (node) => hasClass(node, 'psx-icon-btn') && String(node.props.title || '') === 'scopeRename')
   clickNode(pencil, 'rename project')
   const input = findBy(app.renderTree(), (node) => node.type === 'input' && String(node.props['aria-label'] || '') === 'scopeRename')
@@ -692,6 +734,281 @@ check('follows the folder again after clearing a session assignment', () => {
   const afterClear = collectText(app.renderTree()).join(' | ')
   if (afterClear.includes('other session')) throw new Error('stayed on the assigned project: ' + afterClear.slice(-200))
   if (!afterClear.includes('root session')) throw new Error('did not follow the session back to its folder')
+})
+
+// ------------------------------------------------------- upgrade features
+
+const defaultWorkspacePath = 'C:\\Users\\PC\\Documents\\deepseek-harness\\default-workspace'
+
+function withDefaultAndThird(services) {
+  const snapshot = services.workspaces.list.getSnapshot()
+  snapshot.items.push(workspace('w-default', defaultWorkspacePath, 'default-workspace', ['s5'], '2026-11-04T00:00:00.000Z'))
+  snapshot.items.push(workspace('w-third', 'D:\\project\\third', 'third', ['s6'], '2026-11-05T00:00:00.000Z'))
+  services.sessions.list.getSnapshot().ids.push('s5', 's6')
+  services.sessions.list.getSnapshot().byId.s5 = session('s5', 'default session', 100)
+  services.sessions.list.getSnapshot().byId.s6 = session('s6', 'third session', 2500)
+  return snapshot
+}
+
+function sessionRowTitles(app) {
+  return findAll(app.renderTree(), (node) => hasExactClass(node, 'psx-row') && typeof node.props.title === 'string')
+    .map((node) => node.props.title)
+}
+
+function findSessionRow(app, title) {
+  const row = findBy(app.renderTree(), (node) => hasExactClass(node, 'psx-row') && node.props.title === title)
+  if (row === null) throw new Error('session row not found: ' + title)
+  return row
+}
+
+function findProjectRow(app, path) {
+  const row = findBy(app.renderTree(), (node) => hasClass(node, 'psx-menu-row') && node.props.title === path)
+  if (row === null) throw new Error('project row not found: ' + path)
+  return row
+}
+
+check('shows ungrouped sessions as a selectable project bucket', () => {
+  storage.clear()
+  const services = makeServices()
+  const snapshot = services.sessions.list.getSnapshot()
+  snapshot.ids.push('loose')
+  snapshot.byId.loose = session('loose', 'loose session', 1200)
+  const app = mount(services)
+  app.renderTree()
+  clickNode(findBy(app.renderTree(), (node) => hasClass(node, 'psx-switcher')), 'switcher')
+  const ungrouped = findBy(app.renderTree(), (node) => hasClass(node, 'psx-menu-row') && collectText(node).join('').includes('switcherUngrouped'))
+  if (ungrouped === null) throw new Error('ungrouped project row is missing')
+  clickNode(ungrouped, 'ungrouped project')
+  const text = collectText(app.renderTree()).join(' | ')
+  if (!text.includes('loose session')) throw new Error('ungrouped session is not visible: ' + text.slice(-300))
+})
+
+await acheck('removing a project leaves its sessions visible under Ungrouped', async () => {
+  storage.clear()
+  const services = makeServices()
+  services.workspaces.delete = async (id) => {
+    const snapshot = services.workspaces.list.getSnapshot()
+    const index = snapshot.items.findIndex((item) => item.workspaceId === id)
+    if (index !== -1) snapshot.items.splice(index, 1)
+  }
+  const originalConfirm = globalThis.window.confirm
+  globalThis.window.confirm = () => true
+  try {
+    const app = mount(services)
+    clickNode(findBy(app.renderTree(), (node) => hasClass(node, 'psx-manage')), 'project menu')
+    clickNode(findBy(app.renderTree(), (node) => hasClass(node, 'psx-menu-item') && collectText(node).join('') === 'scopeRemove'), 'remove')
+    await tick()
+    await tick()
+    const text = collectText(app.renderTree()).join(' | ')
+    if (!text.includes('switcherUngrouped')) throw new Error('removed project did not fall back to Ungrouped: ' + text.slice(-400))
+    if (!text.includes('root session')) throw new Error('sessions disappeared after removing their project: ' + text.slice(-400))
+  } finally {
+    globalThis.window.confirm = originalConfirm
+  }
+})
+
+await acheck('adds a project from the empty state', async () => {
+  storage.clear()
+  const services = makeServices()
+  const emptySessions = { ids: [], byId: {}, phase: 'ready', projectionsBySession: {} }
+  const emptyWorkspaces = { items: [], archivedSessionIds: [], pinnedSessionIds: [], state: 'idle', phase: 'ready', error: null }
+  services.sessions.list = storeOf(emptySessions)
+  services.workspaces.list = storeOf(emptyWorkspaces)
+  const calls = []
+  services.uiWorkspace.pickDirectory = async () => 'D:\\project\\newproj'
+  services.workspaces.create = async ({ path }) => {
+    const row = workspace('w-new', path, 'newproj', [], '2026-12-28T00:00:00.000Z')
+    emptyWorkspaces.items.push(row)
+    return row
+  }
+  services.uiWorkspace.startSession = (id) => { calls.push(id) }
+  const app = mount(services)
+  const addButton = findBy(app.renderTree(), (node) => hasExactClass(node, 'psx-btn-primary') && collectText(node).join('').includes('addProject'))
+  if (addButton === null) throw new Error('empty state lacks an Add project button')
+  clickNode(addButton, 'add project')
+  await tick()
+  await tick()
+  if (calls[0] !== 'w-new') throw new Error('new workspace session was not started: ' + JSON.stringify(calls))
+  const text = collectText(app.renderTree()).join(' | ')
+  if (!text.includes('newproj')) throw new Error('new project is not shown: ' + text.slice(-300))
+})
+
+check('maps plan-review and failed completion statuses correctly', () => {
+  storage.clear()
+  const services = makeServices()
+  const statuses = new Map([
+    ['s1', { pendingInteraction: { kind: 'plan-review' }, running: false, completionUnread: false, completionFailed: false }],
+    ['s2', { pendingInteraction: undefined, running: false, completionUnread: true, completionFailed: true }],
+  ])
+  const app = mount(services, { useSessionStatus: (selector) => selector(statuses) })
+  const tree = app.renderTree()
+  const pending = findBy(tree, (node) => hasExactClass(node, 'psx-status-pending') && node.props.title === 'statusPlan')
+  if (pending === null) throw new Error('plan-review row is not labelled as a plan review')
+  const failed = findBy(tree, (node) => hasExactClass(node, 'psx-status-failed') && node.props.title === 'statusFailed')
+  if (failed === null) throw new Error('failed completion has no failure indicator')
+  clickNode(findBy(app.renderTree(), (node) => hasClass(node, 'psx-switcher')), 'switcher')
+  const dot = findBy(app.renderTree(), (node) => hasExactClass(node, 'psx-dot-pending') && node.props.title === 'statusPlan')
+  if (dot === null) throw new Error('project-level pending dot lost the plan-review label')
+})
+
+check('session sorting switches modes, moves from the keyboard and restores', () => {
+  storage.clear()
+  const services = makeServices()
+  addDemoSession(services, 0, 's5', 'extra session', 1500)
+  const app = mount(services)
+  let titles = sessionRowTitles(app)
+  if (JSON.stringify(titles) !== JSON.stringify(['root session', 'code session', 'extra session'])) {
+    throw new Error('unexpected recent order: ' + JSON.stringify(titles))
+  }
+  pressAltArrow(findSessionRow(app, 'extra session'), 'ArrowUp')
+  titles = sessionRowTitles(app)
+  if (JSON.stringify(titles) !== JSON.stringify(['root session', 'extra session', 'code session'])) {
+    throw new Error('keyboard reorder did not move the row: ' + JSON.stringify(titles))
+  }
+  let sortButton = findBy(app.renderTree(), (node) => hasClass(node, 'psx-sort-btn'))
+  if (!collectText(sortButton).join('').includes('sortManual')) throw new Error('manual mode was not shown after the first reorder')
+  const saved = JSON.parse(storage.get('dsh-project-scope:order:v1'))
+  if (saved.sessions['d:\\project\\demo'].mode !== 'manual') throw new Error('manual order was not persisted')
+  clickNode(sortButton, 'sort recent')
+  titles = sessionRowTitles(app)
+  if (JSON.stringify(titles) !== JSON.stringify(['root session', 'code session', 'extra session'])) {
+    throw new Error('recent mode did not restore activity order: ' + JSON.stringify(titles))
+  }
+  sortButton = findBy(app.renderTree(), (node) => hasClass(node, 'psx-sort-btn'))
+  if (!collectText(sortButton).join('').includes('sortRecent')) throw new Error('recent sort mode was not shown')
+  clickNode(sortButton, 'sort manual')
+  titles = sessionRowTitles(app)
+  if (JSON.stringify(titles) !== JSON.stringify(['root session', 'extra session', 'code session'])) {
+    throw new Error('manual order was not restored: ' + JSON.stringify(titles))
+  }
+})
+
+check('project sorting keeps the default first and favorites above ordinary rows', () => {
+  storage.clear()
+  storage.set('dsh-project-scope:favorites', JSON.stringify([{ key: 'd:\\project\\other', at: 1 }]))
+  const services = makeServices()
+  withDefaultAndThird(services)
+  const app = mount(services)
+  app.renderTree()
+  clickNode(findBy(app.renderTree(), (node) => hasClass(node, 'psx-switcher')), 'switcher')
+  let paths = projectRows(app)
+  const expectedRecent = [defaultWorkspacePath, 'D:\\project\\other', 'D:\\project\\demo', 'D:\\project\\third']
+  if (JSON.stringify(paths) !== JSON.stringify(expectedRecent)) throw new Error('unexpected recent project order: ' + JSON.stringify(paths))
+  pressAltArrow(findProjectRow(app, 'D:\\project\\third'), 'ArrowUp')
+  paths = projectRows(app)
+  const expectedManual = [defaultWorkspacePath, 'D:\\project\\other', 'D:\\project\\third', 'D:\\project\\demo']
+  if (JSON.stringify(paths) !== JSON.stringify(expectedManual)) throw new Error('project keyboard reorder failed: ' + JSON.stringify(paths))
+  if (!collectText(findBy(app.renderTree(), (node) => hasClass(node, 'psx-menu-sort'))).join('').includes('sortManual')) {
+    throw new Error('project manual mode was not shown')
+  }
+  // A favorite cannot be moved above the default workspace or into the ordinary tier.
+  pressAltArrow(findProjectRow(app, 'D:\\project\\other'), 'ArrowUp')
+  paths = projectRows(app)
+  if (JSON.stringify(paths) !== JSON.stringify(expectedManual)) throw new Error('favorite tier was crossed: ' + JSON.stringify(paths))
+})
+
+check('renders three-line drag handles only where reordering is allowed', () => {
+  storage.clear()
+  const services = makeServices()
+  withDefaultAndThird(services)
+  let app = mount(services)
+  app.renderTree()
+  clickNode(findBy(app.renderTree(), (node) => hasClass(node, 'psx-switcher')), 'switcher')
+  const demoRow = findProjectRow(app, 'D:\\project\\demo')
+  const otherRow = findProjectRow(app, 'D:\\project\\other')
+  const defaultRow = findProjectRow(app, defaultWorkspacePath)
+  const demoGrip = findAll(demoRow, (node) => hasExactClass(node, 'psx-grip'))
+  if (demoGrip.length !== 1) throw new Error('ordinary project lacks one drag handle')
+  if (findAll(otherRow, (node) => hasExactClass(node, 'psx-grip')).length !== 1) throw new Error('favorite project lacks one drag handle')
+  if (findAll(defaultRow, (node) => hasExactClass(node, 'psx-grip')).length !== 0) throw new Error('default project must not be draggable')
+  const svg = findAll(demoGrip[0], (node) => node.type === 'svg')[0]
+  if (!svg || svg.children.length !== 3) throw new Error('drag handle is not drawn with three lines')
+  if (demoRow.props['data-psx-drag-row'] !== 'd:\\project\\demo') throw new Error('project row lacks drag data')
+  if (defaultRow.props['data-psx-drag-row'] !== undefined) throw new Error('default project row must not be a drop target')
+
+  storage.clear()
+  app = mount(makeServices())
+  const rootRow = findSessionRow(app, 'root session')
+  if (findAll(rootRow, (node) => hasExactClass(node, 'psx-grip')).length !== 1) throw new Error('ordinary session lacks a drag handle')
+  clickNode(findBy(app.renderTree(), (node) => hasClass(node, 'psx-ghost') && collectText(node).join('').includes('showArchived')), 'show archived')
+  const archivedRow = findSessionRow(app, 'archived session')
+  if (findAll(archivedRow, (node) => hasExactClass(node, 'psx-grip')).length !== 0) throw new Error('archived session must not be draggable')
+})
+
+check('renders search, diagnostics and multi-folder assignment entry points', () => {
+  storage.clear()
+  const services = makeServices()
+  services.workspaces.list.getSnapshot().items[0].defaultEnvironmentId = 'e1'
+  services.workspaces.environments = storeOf([{
+    environmentId: 'e1',
+    resources: [
+      { kind: 'dir', path: 'D:\\project\\demo' },
+      { kind: 'dir', path: 'D:\\shared\\assets' },
+    ],
+  }])
+  const edited = []
+  services.uiWorkspace.editProject = (id) => { edited.push(id) }
+  const app = mount(services)
+  let tree = app.renderTree()
+  if (findBy(tree, (node) => hasClass(node, 'psx-search') && node.props.placeholder === 'searchSessions') === null) {
+    throw new Error('session search input is missing')
+  }
+  if (findBy(tree, (node) => hasClass(node, 'psx-sort-btn')) === null) throw new Error('session sort mode button is missing')
+  clickNode(findBy(tree, (node) => hasClass(node, 'psx-switcher')), 'switcher')
+  clickNode(findBy(app.renderTree(), (node) => hasClass(node, 'psx-ghost') && collectText(node).join('').includes('scopeTitle')), 'assignment')
+  tree = app.renderTree()
+  const dir = findBy(tree, (node) => hasClass(node, 'psx-scope-dir') && collectText(node).join('').includes('shared\\assets'))
+  if (dir === null) throw new Error('extra workspace directory is missing from the assignment panel')
+  const editButton = findBy(tree, (node) => hasExactClass(node, 'psx-icon-btn') && node.props.title === 'editProject')
+  if (editButton === null) throw new Error('folder management button is missing')
+  clickNode(editButton, 'edit folders')
+  if (edited[0] !== 'w-root') throw new Error('folder management opened the wrong workspace: ' + JSON.stringify(edited))
+
+  clickNode(findBy(app.renderTree(), (node) => hasExactClass(node, 'psx-icon-btn') && node.props.title === 'scopeBack'), 'back')
+  clickNode(findBy(app.renderTree(), (node) => hasClass(node, 'psx-diag-btn')), 'diagnostics')
+  tree = app.renderTree()
+  const text = collectText(tree).join(' | ')
+  if (!text.includes('diagnosticsTitle')) throw new Error('diagnostics panel did not open')
+  if (!text.includes('diagCopy') || !text.includes('exportBackup') || !text.includes('resetSorts')) {
+    throw new Error('diagnostics actions are incomplete')
+  }
+})
+
+await acheck('shows a visible error and keeps editing when a session rename is refused', async () => {
+  storage.clear()
+  const services = makeServices()
+  services.sessions.using = async (id, _options, operation) => operation({
+    binding: { session: { rename: async () => ({ ok: false, error: { message: 'refused' } }) } },
+  })
+  const app = mount(services)
+  const row = findSessionRow(app, 'root session')
+  row.props.onDoubleClick({ preventDefault() {}, target: row, currentTarget: row })
+  let input = findBy(app.renderTree(), (node) => node.type === 'input' && node.props['aria-label'] === 'renameTitle')
+  if (input === null) throw new Error('double-click did not open the rename input')
+  input.props.onChange({ target: { value: 'nope' } })
+  input = findBy(app.renderTree(), (node) => node.type === 'input' && node.props['aria-label'] === 'renameTitle')
+  input.props.onBlur()
+  await tick()
+  const text = collectText(app.renderTree()).join(' | ')
+  if (!text.includes('renameFailed')) throw new Error('refused rename was silent: ' + text.slice(-300))
+  if (findBy(app.renderTree(), (node) => node.type === 'input' && node.props['aria-label'] === 'renameTitle') === null) {
+    throw new Error('rename editor closed even though the write failed')
+  }
+})
+
+await acheck('shows a visible error when pinning is refused', async () => {
+  storage.clear()
+  const services = makeServices()
+  services.uiWorkspace.pinSession = async () => { throw new Error('denied') }
+  const app = mount(services)
+  const row = findSessionRow(app, 'code session')
+  const pin = findAll(row, (node) => hasExactClass(node, 'psx-icon-btn'))
+    .find((node) => node.props.title === 'pin' || node.props.title === 'unpin')
+  if (!pin) throw new Error('pin button missing')
+  clickNode(pin, 'pin')
+  await tick()
+  const text = collectText(app.renderTree()).join(' | ')
+  if (!text.includes('pinFailed')) throw new Error('refused pin was silent: ' + text.slice(-300))
 })
 
 if (failures.length > 0) {

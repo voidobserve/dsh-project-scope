@@ -1,6 +1,6 @@
 {
   "name": "dsh-project-scope",
-  "version": "0.7.4",
+  "version": "0.8.0",
   "description": "把 DeepSeek Harness 的侧边栏改成单工程视图：顶部是工程切换器，下面只列当前工程的会话。",
   "author": "voidobserve",
   "repository": {
@@ -32,18 +32,26 @@
     "./icon": "./icon.svg"
   },
   "scripts": {
-    "test": "node test/render-smoke.mjs"
+    "build": "node scripts/build.mjs",
+    "pretest": "node scripts/build.mjs",
+    "test": "node --test test/unit && node test/render-smoke.mjs",
+    "check": "node scripts/check-release.mjs",
+    "doctor": "node scripts/doctor.mjs"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=18",
+    "dsh": "^0.4.0-rc.1"
   },
   "files": [
     "index.js",
     "client.js",
+    "src/host",
     "cordis.patch.yml",
     "locale/*.json",
     "docs",
-    "icon.svg"
+    "icon.svg",
+    "CHANGELOG.md",
+    "LICENSE"
   ],
   "dsh": {
     "bundle": {
