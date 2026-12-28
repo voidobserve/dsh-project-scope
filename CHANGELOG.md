@@ -6,6 +6,24 @@
 
 ## 未发布
 
+## 0.8.1 — 2026-12-28
+
+### 修复
+- 深色主题下「数据与诊断」面板的「复制诊断摘要」按钮变成纯白块：`--dsw-alias-brand-primary`
+  是中性近白色，不能与写死的白字搭配。改用 DSH 原生按钮 token
+  （`--dsw-alias-button-primary-fill`、`--dsw-alias-label-primary-foreground`、
+  `--dsw-alias-button-primary-hover`），并删掉面板底部重复的存储说明。
+- 诊断桥改走 DSH Connection RPC 通道（`/project-scope` 的 `info` / `snapshot`），不再注册自建
+  `/api/plugins/...` HTTP 路由，也不再依赖自定义请求头。客户端用 `connection.rpc.call` 上报，
+  Host 用 `connection.rpc.handle` 注册并按 owner Peer 限制访问；修复刷新后 Host 仍收不到客户端
+  快照、`project_scope_doctor` 一直报 `not_connected` 的问题（端到端需刷新页面后确认）。
+- 诊断事件新增 `bridge.info_ok`、`bridge.info_failed`、`bridge.connected`、
+  `bridge.push_failed_*`，方便从面板判断桥接是否成功。
+
+### 兼容
+- 客户端 `inject` 增加 `connection`，`package.json` 的 `dsh.client.inject` 增加
+  `@deepseek-ai/dsh-client-connection`，确保连接服务先于本插件加载。
+
 ## 0.8.0 — 2026-12-28
 
 ### 新增

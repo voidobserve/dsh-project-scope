@@ -97,8 +97,7 @@ function renderDiagnostics(c) {
         onChange: c.onImportFile,
       }),
       h('button', { type: 'button', className: 'psx-btn', onClick: c.resetSorts }, t('resetSorts')),
-      h('button', { type: 'button', className: 'psx-btn psx-danger', onClick: c.resetAll }, t('resetAll'))),
-    h('p', { className: 'psx-diag-footnote' }, t('diagStorageExplain')))
+      h('button', { type: 'button', className: 'psx-btn psx-danger', onClick: c.resetAll }, t('resetAll'))))
   )
 }
 

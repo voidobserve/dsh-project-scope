@@ -1,8 +1,8 @@
 // Host entry wiring: one in-memory state object shared by the optional
-// webServer bridge and the optional tools registration. Both children are
+// Connection RPC bridge and the optional tools registration. Both children are
 // injected lazily, so the plugin loads even when either service is absent.
 
-import { createBridgeRoute } from './bridge.mjs'
+import { BRIDGE_CHANNEL, createBridgeHandler } from './bridge.mjs'
 import { detectDshVersion, readPluginManifest } from './manifest.mjs'
 import { createDoctorTool, DOCTOR_TOOL_NAME } from './tool.mjs'
 import { errorMessage } from './util.mjs'
@@ -43,10 +43,13 @@ export function registerHost(ctx, options = {}) {
     now,
   })
 
-  ctx.inject(['webServer'], (webCtx) => {
+  // Connection owns the authenticated browser transport; WebServer is required
+  // by its channel registration. Both are injected together so the handler is
+  // only published when the carrier can actually serve it.
+  ctx.inject(['connection', 'webServer'], (scope) => {
     let dispose
     try {
-      dispose = webCtx.webServer.register(createBridgeRoute(state))
+      dispose = scope.connection.rpc.handle(BRIDGE_CHANNEL, createBridgeHandler(state))
     } catch (error) {
       state.host.bridge = false
       warn(ctx, `[dsh-project-scope] could not register the diagnostics bridge: ${errorMessage(error)}`)
@@ -55,7 +58,7 @@ export function registerHost(ctx, options = {}) {
     state.host.bridge = true
     return () => {
       state.host.bridge = false
-      release(dispose, ctx, 'bridge route')
+      release(dispose, ctx, 'diagnostics bridge')
     }
   })
 

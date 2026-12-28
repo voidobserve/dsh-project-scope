@@ -2,7 +2,7 @@
 
 把 DeepSeek Harness（DSH）左侧边栏改成**单工程视图**：顶部是工程切换器，下面只列当前工程的会话。
 
-- 当前版本：**0.8.0**
+- 当前版本：**0.8.1**
 - 兼容基线：**DSH 0.4.0-rc.1**（`engines.dsh: ^0.4.0-rc.1`）
 - 仓库：<https://github.com/voidobserve/dsh-project-scope>
 - 更新记录：[CHANGELOG.md](CHANGELOG.md)
@@ -83,7 +83,7 @@ docs/         架构、兼容性、维护、诊断和用户指南
 client.js     构建产物（不要手改）
 ```
 
-在 DSH 内还可以让 Agent 调用只读工具 `project_scope_doctor` 查看插件、DSH、最近客户端快照、存储计数和错误码；它不返回路径/工程名/会话标题/ID，也不修改数据。详见 [docs/DIAGNOSTICS.md](docs/DIAGNOSTICS.md)。
+在 DSH 内还可以让 Agent 调用只读工具 `project_scope_doctor` 查看插件、DSH、最近客户端快照、存储计数和错误码；它不返回路径/工程名/会话标题/ID，也不修改数据。页面通过 DSH Connection RPC（不是自建 HTTP 路由）向 Host 推送脱敏快照。详见 [docs/DIAGNOSTICS.md](docs/DIAGNOSTICS.md)。
 
 ## 已知限制
 
@@ -99,7 +99,7 @@ client.js     构建产物（不要手改）
 
 - 每个 DSH 大版本更新后按 [docs/MAINTAINER.md](docs/MAINTAINER.md) 的升级清单核对接口，再放宽 `engines.dsh`。
 - 版本矩阵与证据边界见 [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)。
-- 0.8.0 已在 0.4.0-rc.1 上完成插件重载、slot 占用与 Host 工具调用验证；刷新当前页面加载新客户端后，请按兼容记录的“未完成验证”做一次 UI 回归。
+- 0.8.1 已在 0.4.0-rc.1 上完成插件重载、slot 占用、Host RPC 桥注册与工具调用验证；刷新当前页面加载新客户端后，请按兼容记录的“未完成验证”做一次端到端与 UI 回归。
 - 模块划分和数据流见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 - 完整使用说明见 [docs/USER-GUIDE.md](docs/USER-GUIDE.md)。
 

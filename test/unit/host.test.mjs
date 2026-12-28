@@ -1,20 +1,19 @@
 // Host-side tests for the read-only diagnostics bridge and project_scope_doctor.
 //
-// Everything is in memory: fake Cordis context, tool registry, webServer, Node
-// request streams, and response objects. No DSH process runs, no profile or
-// repository file is modified, and stale/age checks use a controlled clock.
+// Everything is in memory: fake Cordis context, tool registry, Connection RPC
+// channel, and Peer facts. No DSH process runs, no profile or repository file
+// is modified, and stale/age checks use a controlled clock.
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { Readable } from 'node:stream'
 
 import { apply } from '../../index.js'
 import {
-  BRIDGE_HEADER,
-  BRIDGE_HEADER_VALUE,
-  BRIDGE_PATH,
-  MAX_SNAPSHOT_BYTES,
+  BRIDGE_CHANNEL,
+  BRIDGE_ERRORS,
+  BRIDGE_INFO_ENDPOINT,
+  BRIDGE_SNAPSHOT_ENDPOINT,
   getBridgeInfo,
 } from '../../src/host/bridge.mjs'
 import { STALE_AFTER_MS, buildDoctorReport, isSupportedDshVersion } from '../../src/host/doctor.mjs'
@@ -176,16 +175,19 @@ function createFakeTools({ fail = false } = {}) {
   }
 }
 
-function createFakeWebServer({ fail = false } = {}) {
+function createFakeConnection({ fail = false } = {}) {
+  const handlers = new Map()
   return {
-    routes: [],
-    register(route) {
-      if (fail) throw new Error('duplicate route')
-      this.routes.push(route)
-      return () => {
-        const index = this.routes.indexOf(route)
-        if (index !== -1) this.routes.splice(index, 1)
-      }
+    handlers,
+    rpc: {
+      handle(channel, handler) {
+        if (fail) throw new Error('duplicate RPC channel')
+        if (handlers.has(channel)) throw new Error('duplicate RPC channel')
+        handlers.set(channel, handler)
+        return () => {
+          if (handlers.get(channel) === handler) handlers.delete(channel)
+        }
+      },
     },
   }
 }
@@ -209,6 +211,7 @@ function createFakeContext({ services = {}, warnings = [] } = {}) {
         get: ctx.get,
         logger: ctx.logger,
         webServer: services.webServer,
+        connection: services.connection,
         tools: services.tools,
       }
       const cleanup = callback(child)
@@ -225,17 +228,20 @@ function createFakeContext({ services = {}, warnings = [] } = {}) {
 function setupHost(options = {}) {
   const {
     withTools = true,
+    withConnection = true,
     withWebServer = true,
     dshVersion = DSH_VERSION,
     now = () => T0,
     failTools = false,
-    failWebServer = false,
+    failConnection = false,
   } = options
   const warnings = []
   const tools = withTools ? createFakeTools({ fail: failTools }) : null
-  const webServer = withWebServer ? createFakeWebServer({ fail: failWebServer }) : null
+  const connection = withConnection ? createFakeConnection({ fail: failConnection }) : null
+  const webServer = withWebServer ? {} : null
   const services = {}
   if (tools !== null) services.tools = tools
+  if (connection !== null) services.connection = connection
   if (webServer !== null) services.webServer = webServer
   const ctx = createFakeContext({ services, warnings })
   const state = registerHost(ctx, { now, dshVersion })
@@ -244,64 +250,42 @@ function setupHost(options = {}) {
     state,
     warnings,
     tools,
+    connection,
     webServer,
-    route: webServer?.routes[0],
+    bridge: connection?.handlers.get(BRIDGE_CHANNEL),
     tool: tools?.tools[0],
   }
 }
 
-// ------------------------------------------------------------------ transport
+// ------------------------------------------------------------------ RPC calls
 
-function createResponse() {
-  return {
-    status: 0,
-    headers: {},
-    body: '',
-    headersSent: false,
-    ended: false,
-    writeHead(status, headers = {}) {
-      this.status = status
-      for (const [key, value] of Object.entries(headers)) this.headers[key.toLowerCase()] = value
-      this.headersSent = true
-      return this
-    },
-    end(body = '') {
-      this.body += body
-      this.ended = true
-    },
-  }
+function ownerPeer() {
+  return { principal: { kind: 'owner' } }
 }
 
-function createRequest({ method = 'GET', headers = {}, body, chunks } = {}) {
-  const normalized = {}
-  for (const [key, value] of Object.entries(headers)) normalized[key.toLowerCase()] = value
-  const parts = chunks !== undefined ? chunks : body !== undefined ? [body] : []
-  const req = Readable.from(parts.map((part) => Buffer.from(part)))
-  req.method = method
-  req.url = BRIDGE_PATH
-  req.headers = normalized
-  return req
+function idleSignal() {
+  return new AbortController().signal
 }
 
-async function invokeRoute(route, { method = 'GET', header = true, body, chunks, headers = {} } = {}) {
-  const requestHeaders = { ...headers }
-  if (header) requestHeaders[BRIDGE_HEADER] = BRIDGE_HEADER_VALUE
-  const req = createRequest({ method, headers: requestHeaders, body, chunks })
-  const res = createResponse()
-  await route.handler(req, res)
-  assert.equal(res.headers['content-type'], 'application/json; charset=utf-8')
-  assert.equal(res.headers['cache-control'], 'no-store')
-  return {
-    status: res.status,
-    headers: res.headers,
-    text: res.body,
-    json: res.body === '' ? null : JSON.parse(res.body),
-  }
+async function callBridge(host, endpoint, payload = null, options = {}) {
+  const handler = host.connection?.handlers.get(BRIDGE_CHANNEL)
+  assert.equal(typeof handler, 'function', 'diagnostics RPC handler is registered')
+  return handler(
+    endpoint,
+    payload,
+    options.signal ?? idleSignal(),
+    options.peer === undefined ? ownerPeer() : options.peer,
+  )
 }
 
 async function postSnapshot(host, payload) {
-  const body = typeof payload === 'string' ? payload : JSON.stringify(payload)
-  return invokeRoute(host.route, { method: 'POST', body })
+  const result = await callBridge(host, BRIDGE_SNAPSHOT_ENDPOINT, payload)
+  return {
+    ok: result.ok === true,
+    value: result.ok === true ? result.value : undefined,
+    error: result.ok === false ? result.error : undefined,
+    raw: result,
+  }
 }
 
 async function readDoctorReport(tool, args = {}) {
@@ -312,35 +296,33 @@ async function readDoctorReport(tool, args = {}) {
 
 // ----------------------------------------------------------- definition checks
 
-test('index.js apply registers route and tool, then cleans both up on unload', async () => {
+test('index.js apply registers the Connection RPC bridge and tool, then cleans both up on unload', async () => {
   const warnings = []
   const tools = createFakeTools()
-  const webServer = createFakeWebServer()
+  const connection = createFakeConnection()
+  const webServer = {}
   const ctx = createFakeContext({
-    services: { tools, webServer, profileContext: { runtimeVersion: DSH_VERSION } },
+    services: { tools, connection, webServer, profileContext: { runtimeVersion: DSH_VERSION } },
     warnings,
   })
 
   assert.equal(apply(ctx), undefined)
   assert.equal(ctx.injected.length, 2)
-  assert.deepEqual(ctx.injected.map((deps) => [...deps]), [['webServer'], ['tools']])
+  assert.deepEqual(ctx.injected.map((deps) => [...deps]), [['connection', 'webServer'], ['tools']])
   assert.equal(warnings.length, 0)
 
-  const route = webServer.routes[0]
+  const handler = connection.handlers.get(BRIDGE_CHANNEL)
   const tool = tools.tools[0]
-  assert.equal(route.kind, 'exact')
-  assert.equal(route.path, BRIDGE_PATH)
-  assert.equal(BRIDGE_PATH, '/api/plugins/dsh-project-scope/bridge')
-  assert.equal(typeof route.handler, 'function')
-  assert.equal(route.resource, undefined)
-  // Omitted auth keeps the default authenticated admission; never anonymous.
-  assert.equal(Object.hasOwn(route, 'auth'), false)
+  assert.equal(typeof handler, 'function')
+  assert.equal(BRIDGE_CHANNEL, '/project-scope')
+  assert.equal(BRIDGE_INFO_ENDPOINT, 'info')
+  assert.equal(BRIDGE_SNAPSHOT_ENDPOINT, 'snapshot')
   assert.equal(tool.name, DOCTOR_TOOL_NAME)
   assert.equal(tool.name, 'project_scope_doctor')
 
-  const info = await invokeRoute(route, { method: 'GET' })
-  assert.equal(info.status, 200)
-  assert.deepEqual(info.json, {
+  const info = await handler(BRIDGE_INFO_ENDPOINT, null, idleSignal(), ownerPeer())
+  assert.equal(info.ok, true)
+  assert.deepEqual(info.value, {
     pluginVersion: PLUGIN_VERSION,
     dshVersion: DSH_VERSION,
     enginesDsh: ENGINES_DSH,
@@ -348,10 +330,10 @@ test('index.js apply registers route and tool, then cleans both up on unload', a
   })
 
   const nowText = new Date().toISOString()
-  const posted = await postSnapshot({ route }, makeSnapshot({ generatedAt: nowText, recent: [] }))
-  assert.equal(posted.status, 200)
-  assert.equal(posted.json.ok, true)
-  assert.match(posted.json.receivedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
+  const posted = await postSnapshot({ connection }, makeSnapshot({ generatedAt: nowText, recent: [] }))
+  assert.equal(posted.ok, true)
+  assert.equal(posted.value.ok, true)
+  assert.match(posted.value.receivedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
 
   const { report } = await readDoctorReport(tool)
   assert.equal(report.status, 'ok')
@@ -365,14 +347,14 @@ test('index.js apply registers route and tool, then cleans both up on unload', a
   assert.deepEqual(report.recent, [])
 
   ctx.unload()
-  assert.equal(webServer.routes.length, 0)
+  assert.equal(connection.handlers.size, 0)
   assert.equal(tools.tools.length, 0)
 })
 
 test('index.js apply tolerates a context without the optional services', () => {
   const ctx = createFakeContext({ services: {} })
   assert.equal(apply(ctx), undefined)
-  assert.deepEqual(ctx.injected.map((deps) => [...deps]), [['webServer'], ['tools']])
+  assert.deepEqual(ctx.injected.map((deps) => [...deps]), [['connection', 'webServer'], ['tools']])
 })
 
 test('project_scope_doctor satisfies the raw DSH tool contract', () => {
@@ -409,59 +391,47 @@ test('project_scope_doctor satisfies the raw DSH tool contract', () => {
 
 // -------------------------------------------------------------------- bridge
 
-test('bridge GET requires the custom header and returns Host facts', async () => {
+test('bridge info returns Host facts and reports an undetected DSH version', async () => {
   const host = setupHost({ now: () => T0 })
-  assert.equal(BRIDGE_HEADER, 'x-dsh-project-scope')
-  assert.equal(BRIDGE_HEADER_VALUE, '1')
-  assert.equal(host.route.path, '/api/plugins/dsh-project-scope/bridge')
-
-  const ok = await invokeRoute(host.route, { method: 'GET' })
-  assert.equal(ok.status, 200)
-  assert.deepEqual(ok.json, {
+  const info = await callBridge(host, BRIDGE_INFO_ENDPOINT)
+  assert.equal(info.ok, true)
+  assert.deepEqual(info.value, {
     pluginVersion: PLUGIN_VERSION,
     dshVersion: DSH_VERSION,
     enginesDsh: ENGINES_DSH,
     bridge: 'ready',
   })
-  assert.deepEqual(getBridgeInfo(host.state), ok.json)
-
-  for (const headers of [{}, { [BRIDGE_HEADER]: '0' }, { [BRIDGE_HEADER]: 'true' }]) {
-    const response = await invokeRoute(host.route, { method: 'GET', header: false, headers })
-    assert.equal(response.status, 403)
-    assert.equal(response.json.error, 'forbidden')
-  }
-  const postWithoutHeader = await invokeRoute(host.route, {
-    method: 'POST',
-    header: false,
-    body: JSON.stringify(makeSnapshot()),
-  })
-  assert.equal(postWithoutHeader.status, 403)
-  assert.equal(host.state.latest, null)
+  assert.deepEqual(getBridgeInfo(host.state), info.value)
 
   const undetected = setupHost({ dshVersion: null })
-  const info = await invokeRoute(undetected.route, { method: 'GET' })
-  assert.equal(info.json.dshVersion, null)
+  const unknown = await callBridge(undetected, BRIDGE_INFO_ENDPOINT)
+  assert.equal(unknown.ok, true)
+  assert.equal(unknown.value.dshVersion, null)
 })
 
-test('bridge rejects methods other than GET and POST with 405', async () => {
+test('bridge rejects non-owner peers and unknown endpoints without changing state', async () => {
   const host = setupHost()
-  for (const method of ['PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD']) {
-    const response = await invokeRoute(host.route, { method })
-    assert.equal(response.status, 405, method)
-    assert.equal(response.headers.allow, 'GET, POST')
-    assert.equal(response.json.error, 'method_not_allowed')
-  }
-  // The custom header is checked before the method.
-  const withoutHeader = await invokeRoute(host.route, { method: 'PUT', header: false })
-  assert.equal(withoutHeader.status, 403)
+  const forbidden = await callBridge(host, BRIDGE_INFO_ENDPOINT, null, {
+    peer: { principal: { kind: 'viewer' } },
+  })
+  assert.equal(forbidden.ok, false)
+  assert.equal(forbidden.error.code, BRIDGE_ERRORS.forbidden)
+
+  const missingPeer = await callBridge(host, BRIDGE_SNAPSHOT_ENDPOINT, makeSnapshot(), { peer: null })
+  assert.equal(missingPeer.ok, false)
+  assert.equal(missingPeer.error.code, BRIDGE_ERRORS.forbidden)
+
+  const unknown = await callBridge(host, 'delete-everything', { all: true })
+  assert.equal(unknown.ok, false)
+  assert.equal(unknown.error.code, BRIDGE_ERRORS.unknownEndpoint)
   assert.equal(host.state.latest, null)
 })
 
-test('bridge POST stores the snapshot and project_scope_doctor reports it', async () => {
+test('bridge snapshot stores the snapshot and project_scope_doctor reports it', async () => {
   const host = setupHost({ now: () => T0 })
   const response = await postSnapshot(host, makeSnapshot())
-  assert.equal(response.status, 200)
-  assert.deepEqual(response.json, { ok: true, receivedAt: T0_TEXT })
+  assert.equal(response.ok, true)
+  assert.deepEqual(response.value, { ok: true, receivedAt: T0_TEXT })
 
   const { text, report } = await readDoctorReport(host.tool)
   assert.deepEqual(Object.keys(report), [
@@ -492,52 +462,43 @@ test('bridge POST stores the snapshot and project_scope_doctor reports it', asyn
   assert.deepEqual(host.tool.output.render({}, text), [{ type: 'text', text }])
 })
 
-test('bridge rejects malformed JSON and snapshots without replacing the last good one', async () => {
+test('bridge rejects invalid snapshots and an aborted call without replacing the last good one', async () => {
   const clock = createClock()
   const host = setupHost({ now: clock.now })
   const first = await postSnapshot(host, makeSnapshot())
-  assert.equal(first.status, 200)
+  assert.equal(first.ok, true)
   const storedBefore = host.state.latest
   clock.advance(5_000)
 
-  const sensitive = await postSnapshot(host, JSON.stringify({
-    schema: 'dsh-project-scope/other@1',
-    generatedAt: T0_TEXT,
-    secret: 'TOPSECRET',
-  }))
-  assert.equal(sensitive.status, 400)
-  assert.equal(sensitive.json.error, 'invalid_snapshot')
-  assert.equal(sensitive.text.includes('TOPSECRET'), false)
-  assert.equal(host.state.latest, storedBefore)
-
   const cases = [
-    ['{', 'invalid_json', /valid JSON/],
-    [JSON.stringify([]), 'invalid_snapshot', /must be a JSON object/],
-    [JSON.stringify('text'), 'invalid_snapshot', /must be a JSON object/],
-    [JSON.stringify(makeSnapshot({ schema: 'dsh-project-scope/other@1' })), 'invalid_snapshot', /schema must be/],
-    [JSON.stringify(makeSnapshot({ generatedAt: 'yesterday' })), 'invalid_snapshot', /generatedAt must be/],
-    [JSON.stringify({ schema: SNAPSHOT_SCHEMA }), 'invalid_snapshot', /generatedAt must be/],
-    [JSON.stringify({ ...makeSnapshot(), issues: {} }), 'invalid_snapshot', /"issues" must be an array/],
-    [JSON.stringify({ ...makeSnapshot(), recent: {} }), 'invalid_snapshot', /"recent" must be an array/],
-    [JSON.stringify({ ...makeSnapshot(), plugin: [] }), 'invalid_snapshot', /"plugin" must be an object/],
-    [JSON.stringify({ ...makeSnapshot(), storage: 'none' }), 'invalid_snapshot', /"storage" must be an object/],
-    [JSON.stringify(makeSnapshot({ client: { note: 'x'.repeat(600) } })), 'invalid_snapshot', /strings must be at most 512/],
-    [JSON.stringify(makeSnapshot({ recent: new Array(5000).fill('x') })), 'invalid_snapshot', /at most 4096 values/],
+    [null, /must be a JSON object/],
+    [[], /must be a JSON object/],
+    ['text', /must be a JSON object/],
+    [makeSnapshot({ schema: 'dsh-project-scope/other@1' }), /schema must be/],
+    [makeSnapshot({ generatedAt: 'yesterday' }), /generatedAt must be/],
+    [{ schema: SNAPSHOT_SCHEMA }, /generatedAt must be/],
+    [{ ...makeSnapshot(), issues: {} }, /"issues" must be an array/],
+    [{ ...makeSnapshot(), recent: {} }, /"recent" must be an array/],
+    [{ ...makeSnapshot(), plugin: [] }, /"plugin" must be an object/],
+    [{ ...makeSnapshot(), storage: 'none' }, /"storage" must be an object/],
+    [makeSnapshot({ client: { note: 'x'.repeat(600) } }), /strings must be at most 512/],
+    [makeSnapshot({ recent: new Array(5000).fill('x') }), /at most 4096 values/],
   ]
-  for (const [body, code, message] of cases) {
-    const response = await postSnapshot(host, body)
-    assert.equal(response.status, 400, body.slice(0, 80))
-    assert.equal(response.json.error, code)
-    assert.match(response.json.message, message)
-    assert.equal(response.text.includes('TOPSECRET'), false)
+  for (const [payload, message] of cases) {
+    const response = await postSnapshot(host, payload)
+    assert.equal(response.ok, false, String(message))
+    assert.equal(response.error.code, BRIDGE_ERRORS.invalidSnapshot)
+    assert.match(response.error.message, message)
+    assert.equal(JSON.stringify(response).includes('TOPSECRET'), false)
     assert.equal(host.state.latest, storedBefore)
   }
 
-  // The page may send an empty body, which is invalid JSON rather than a
-  // partial update.
-  const empty = await invokeRoute(host.route, { method: 'POST', body: '' })
-  assert.equal(empty.status, 400)
-  assert.equal(empty.json.error, 'invalid_json')
+  const controller = new AbortController()
+  controller.abort()
+  const aborted = await callBridge(host, BRIDGE_SNAPSHOT_ENDPOINT, makeSnapshot(), { signal: controller.signal })
+  assert.equal(aborted.ok, false)
+  assert.equal(aborted.error.code, BRIDGE_ERRORS.aborted)
+  assert.equal(host.state.latest, storedBefore)
 
   const { report } = await readDoctorReport(host.tool)
   assert.equal(report.status, 'ok')
@@ -547,7 +508,7 @@ test('bridge rejects malformed JSON and snapshots without replacing the last goo
 test('bridge accepts a minimal valid envelope and defaults missing sections safely', async () => {
   const host = setupHost({ now: () => T0 })
   const response = await postSnapshot(host, { schema: SNAPSHOT_SCHEMA, generatedAt: T0_TEXT })
-  assert.equal(response.status, 200)
+  assert.equal(response.ok, true)
 
   const { report } = await readDoctorReport(host.tool)
   assert.equal(report.status, 'degraded')
@@ -557,35 +518,6 @@ test('bridge accepts a minimal valid envelope and defaults missing sections safe
   assert.deepEqual(report.storage, { available: false, counts: { ...ZERO_COUNTS }, issues: 0 })
   assert.deepEqual(report.issues, [])
   assert.deepEqual(report.recent, [])
-})
-
-test('bridge enforces the 64 KiB body limit with 413', async () => {
-  const host = setupHost({ now: () => T0 })
-  const base = JSON.stringify(makeSnapshot())
-  assert.ok(Buffer.byteLength(base) < MAX_SNAPSHOT_BYTES)
-  const exact = base + ' '.repeat(MAX_SNAPSHOT_BYTES - Buffer.byteLength(base))
-  assert.equal(Buffer.byteLength(exact), MAX_SNAPSHOT_BYTES)
-
-  const accepted = await postSnapshot(host, exact)
-  assert.equal(accepted.status, 200)
-
-  const tooLong = await postSnapshot(host, exact + ' ')
-  assert.equal(tooLong.status, 413)
-  assert.equal(tooLong.json.error, 'payload_too_large')
-  assert.equal(tooLong.headers.connection, 'close')
-
-  const declared = await invokeRoute(host.route, {
-    method: 'POST',
-    headers: { 'content-length': String(MAX_SNAPSHOT_BYTES + 1) },
-    body: '{}',
-  })
-  assert.equal(declared.status, 413)
-  assert.equal(declared.json.error, 'payload_too_large')
-  assert.equal(declared.headers.connection, 'close')
-
-  const { report } = await readDoctorReport(host.tool)
-  assert.equal(report.client.connected, true)
-  assert.equal(report.client.ageMs, 0)
 })
 
 // ------------------------------------------------------------------ snapshot
@@ -666,7 +598,7 @@ test('snapshot arrays keep at most 20 issues and 30 recent entries', async () =>
 
   const host = setupHost({ now: () => T0 })
   const posted = await postSnapshot(host, makeSnapshot({ issues, recent }))
-  assert.equal(posted.status, 200)
+  assert.equal(posted.ok, true)
   const { report } = await readDoctorReport(host.tool)
   assert.equal(report.issues.length, 20)
   assert.equal(report.recent.length, 30)
@@ -676,7 +608,7 @@ test('snapshot arrays keep at most 20 issues and 30 recent entries', async () =>
 test('a dirty snapshot reaches the tool only after whitelist cleaning', async () => {
   const host = setupHost({ now: () => T0 })
   const posted = await postSnapshot(host, DIRTY_SNAPSHOT)
-  assert.equal(posted.status, 200)
+  assert.equal(posted.ok, true)
 
   const { text, report } = await readDoctorReport(host.tool)
   assert.equal(report.status, 'degraded')
@@ -728,8 +660,8 @@ test('only the latest accepted snapshot is kept in memory', async () => {
     storage: { counts: { favorites: 7 } },
     recent: [{ t: secondTime, level: 'warn', code: 'second.event' }],
   }))
-  assert.equal(posted.status, 200)
-  assert.deepEqual(posted.json, { ok: true, receivedAt: secondTime })
+  assert.equal(posted.ok, true)
+  assert.deepEqual(posted.value, { ok: true, receivedAt: secondTime })
 
   const { report } = await readDoctorReport(host.tool)
   assert.equal(report.storage.counts.favorites, 7)
@@ -804,7 +736,7 @@ test('fresh snapshots with problems report degraded', async () => {
   const host = setupHost({ now: clock.now })
 
   let posted = await postSnapshot(host, makeSnapshot({ client: { mounted: false } }))
-  assert.equal(posted.status, 200)
+  assert.equal(posted.ok, true)
   let { report } = await readDoctorReport(host.tool)
   assert.equal(report.status, 'degraded')
   assert.equal(report.client.connected, true)
@@ -813,14 +745,14 @@ test('fresh snapshots with problems report degraded', async () => {
   posted = await postSnapshot(host, makeSnapshot({
     issues: [{ code: 'action.rename_failed', level: 'warn', count: 1, lastAt: T0_TEXT }],
   }))
-  assert.equal(posted.status, 200)
+  assert.equal(posted.ok, true)
   ;({ report } = await readDoctorReport(host.tool))
   assert.equal(report.status, 'degraded')
   assert.equal(report.issues.length, 1)
   assert.equal(report.issues[0].code, 'action.rename_failed')
 
   posted = await postSnapshot(host, makeSnapshot({ storage: { issues: 3 } }))
-  assert.equal(posted.status, 200)
+  assert.equal(posted.ok, true)
   ;({ report } = await readDoctorReport(host.tool))
   assert.equal(report.status, 'degraded')
   assert.equal(report.storage.issues, 3)
@@ -830,7 +762,7 @@ test('fresh snapshots with problems report degraded', async () => {
 test('an incompatible or unknown DSH version is classified without hiding client data', async () => {
   const incompatible = setupHost({ dshVersion: '0.5.0', now: () => T0 })
   let posted = await postSnapshot(incompatible, makeSnapshot())
-  assert.equal(posted.status, 200)
+  assert.equal(posted.ok, true)
   let { report } = await readDoctorReport(incompatible.tool)
   assert.equal(report.status, 'incompatible')
   assert.deepEqual(report.dsh, { version: '0.5.0', enginesDsh: ENGINES_DSH, supported: false })
@@ -846,7 +778,7 @@ test('an incompatible or unknown DSH version is classified without hiding client
   // An undetectable version is unknown, not unsupported.
   const unknown = setupHost({ dshVersion: null, now: () => T0 })
   posted = await postSnapshot(unknown, makeSnapshot())
-  assert.equal(posted.status, 200)
+  assert.equal(posted.ok, true)
   ;({ report } = await readDoctorReport(unknown.tool))
   assert.equal(report.dsh.version, null)
   assert.equal(report.dsh.supported, null)
@@ -854,7 +786,7 @@ test('an incompatible or unknown DSH version is classified without hiding client
 
   const unparseable = setupHost({ dshVersion: 'dev-build', now: () => T0 })
   posted = await postSnapshot(unparseable, makeSnapshot())
-  assert.equal(posted.status, 200)
+  assert.equal(posted.ok, true)
   ;({ report } = await readDoctorReport(unparseable.tool))
   assert.equal(report.dsh.version, 'dev-build')
   assert.equal(report.dsh.supported, null)
@@ -927,27 +859,27 @@ test('project_scope_doctor validates arguments and honors includeRecent', async 
 
 // ---------------------------------------------------------------- lifecycle
 
-test('both Host children are optional and cleanup releases their registrations', async () => {
+test('the Host bridge and tool are optional and cleanup releases their registrations', async () => {
   const full = setupHost()
   assert.equal(full.warnings.length, 0)
-  assert.equal(full.webServer.routes.length, 1)
+  assert.equal(full.connection.handlers.size, 1)
   assert.equal(full.tools.tools.length, 1)
   full.ctx.unload()
-  assert.equal(full.webServer.routes.length, 0)
+  assert.equal(full.connection.handlers.size, 0)
   assert.equal(full.tools.tools.length, 0)
   assert.deepEqual(full.state.host, { tools: false, bridge: false })
 
   const bridgeOnly = setupHost({ withTools: false })
   assert.equal(bridgeOnly.warnings.length, 0)
   assert.equal(bridgeOnly.tools, null)
-  assert.equal(bridgeOnly.webServer.routes.length, 1)
-  const info = await invokeRoute(bridgeOnly.route, { method: 'GET' })
-  assert.equal(info.status, 200)
+  assert.equal(bridgeOnly.connection.handlers.size, 1)
+  const info = await callBridge(bridgeOnly, BRIDGE_INFO_ENDPOINT)
+  assert.equal(info.ok, true)
   assert.deepEqual(bridgeOnly.state.host, { tools: false, bridge: true })
   bridgeOnly.ctx.unload()
-  assert.equal(bridgeOnly.webServer.routes.length, 0)
+  assert.equal(bridgeOnly.connection.handlers.size, 0)
 
-  const toolOnly = setupHost({ withWebServer: false })
+  const toolOnly = setupHost({ withConnection: false })
   assert.equal(toolOnly.warnings.length, 0)
   assert.equal(toolOnly.tools.tools.length, 1)
   const { report } = await readDoctorReport(toolOnly.tool)
@@ -956,14 +888,18 @@ test('both Host children are optional and cleanup releases their registrations',
   toolOnly.ctx.unload()
   assert.equal(toolOnly.tools.tools.length, 0)
 
-  const bare = setupHost({ withTools: false, withWebServer: false })
+  const noWebServer = setupHost({ withWebServer: false })
+  assert.equal(noWebServer.warnings.length, 0)
+  assert.deepEqual(noWebServer.state.host, { tools: true, bridge: false })
+
+  const bare = setupHost({ withTools: false, withConnection: false })
   assert.equal(bare.warnings.length, 0)
   assert.deepEqual(bare.state.host, { tools: false, bridge: false })
 })
 
 test('registration failures are warned about and leave the other child working', async () => {
-  const noBridge = setupHost({ failWebServer: true })
-  assert.equal(noBridge.webServer.routes.length, 0)
+  const noBridge = setupHost({ failConnection: true })
+  assert.equal(noBridge.connection.handlers.size, 0)
   assert.equal(noBridge.tools.tools.length, 1)
   assert.equal(noBridge.warnings.length, 1)
   assert.match(noBridge.warnings[0], /could not register the diagnostics bridge/)
@@ -973,15 +909,15 @@ test('registration failures are warned about and leave the other child working',
   noBridge.ctx.unload()
 
   const noTool = setupHost({ failTools: true })
-  assert.equal(noTool.webServer.routes.length, 1)
+  assert.equal(noTool.connection.handlers.size, 1)
   assert.equal(noTool.tools.tools.length, 0)
   assert.equal(noTool.warnings.length, 1)
   assert.match(noTool.warnings[0], /could not register project_scope_doctor/)
   assert.deepEqual(noTool.state.host, { tools: false, bridge: true })
-  const info = await invokeRoute(noTool.route, { method: 'GET' })
-  assert.equal(info.status, 200)
+  const info = await callBridge(noTool, BRIDGE_INFO_ENDPOINT)
+  assert.equal(info.ok, true)
   noTool.ctx.unload()
-  assert.equal(noTool.webServer.routes.length, 0)
+  assert.equal(noTool.connection.handlers.size, 0)
 })
 
 test('manifest facts and DSH version detection use runtime services first', () => {

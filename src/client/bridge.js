@@ -1,36 +1,51 @@
 'use strict'
 
-const { BRIDGE_PATH, BRIDGE_HEADER } = require('../core/version.js')
+const {
+  BRIDGE_CHANNEL,
+  BRIDGE_INFO_ENDPOINT,
+  BRIDGE_SNAPSHOT_ENDPOINT,
+} = require('../core/version.js')
 
-function requestHeaders(extra) {
-  return Object.assign({ [BRIDGE_HEADER]: '1' }, extra || {})
+function hasRpc(connection) {
+  return Boolean(connection && connection.rpc && typeof connection.rpc.call === 'function')
 }
 
-async function fetchHostInfo() {
-  if (typeof fetch !== 'function') return null
+// Turn transport errors and rejected RPC results into fixed, token-safe reasons.
+// Only these short labels reach the diagnostics ring; no message text is stored.
+function transportReason(error) {
+  const message = String((error && error.message) || '')
+  const status = /\bHTTP (\d{3})\b/.exec(message)
+  return status ? 'http_' + status[1] : 'transport'
+}
+
+function resultReason(code) {
+  if (typeof code !== 'string') return 'rejected'
+  if (code.indexOf('forbidden') !== -1) return 'forbidden'
+  if (code.indexOf('invalid') !== -1) return 'invalid'
+  if (code.indexOf('unknown') !== -1) return 'unknown'
+  return 'rejected'
+}
+
+async function fetchHostInfo(connection, signal) {
+  if (!hasRpc(connection)) return null
   try {
-    const response = await fetch(BRIDGE_PATH, { cache: 'no-store', headers: requestHeaders() })
-    if (!response || !response.ok) return null
-    const data = await response.json()
-    if (!data || typeof data !== 'object') return null
-    return data
+    const result = await connection.rpc.call(BRIDGE_CHANNEL, BRIDGE_INFO_ENDPOINT, null, signal)
+    if (!result || result.ok !== true || !result.value || typeof result.value !== 'object') return null
+    return result.value
   } catch {
     return null
   }
 }
 
-function pushDiagnostics(report) {
-  if (typeof fetch !== 'function') return Promise.resolve(false)
+async function pushDiagnostics(connection, report, signal) {
+  if (!hasRpc(connection)) return { ok: false, reason: 'unavailable' }
   try {
-    return fetch(BRIDGE_PATH, {
-      method: 'POST',
-      cache: 'no-store',
-      headers: requestHeaders({ 'content-type': 'application/json' }),
-      body: JSON.stringify(report),
-    }).then((response) => Boolean(response && response.ok)).catch(() => false)
-  } catch {
-    return Promise.resolve(false)
+    const result = await connection.rpc.call(BRIDGE_CHANNEL, BRIDGE_SNAPSHOT_ENDPOINT, report, signal)
+    if (result && result.ok === true) return { ok: true }
+    return { ok: false, reason: resultReason(result && result.error && result.error.code) }
+  } catch (error) {
+    return { ok: false, reason: transportReason(error) }
   }
 }
 
-module.exports = { fetchHostInfo, pushDiagnostics }
+module.exports = { hasRpc, fetchHostInfo, pushDiagnostics }

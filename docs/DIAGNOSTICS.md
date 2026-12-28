@@ -8,6 +8,7 @@
 - `action.open_failed`、`action.open_workspace_failed`、`action.pin_failed`、`action.archive_failed`、`action.unarchive_failed`、`action.fork_failed`、`action.rename_failed`、`action.copy_failed`
 - `action.add_project_failed`、`action.edit_project_failed`、`action.remove_failed`、`action.reveal_failed`、`action.import_failed`、`action.export_backup_failed`、`action.reset_failed`
 - `storage.parse_failed`、`storage.recovery_failed`、`storage.write_failed`、`storage.unavailable`、`search.failed`、`backup.invalid`
+- `bridge.info_ok`、`bridge.info_failed`、`bridge.connected`、`bridge.push_failed_forbidden`、`bridge.push_failed_http_401`（前缀固定，后缀是稳定原因 token）
 
 `diagnostics.report()` 生成：
 
@@ -15,7 +16,7 @@
 {
   "schema": "dsh-project-scope/diagnostics@1",
   "generatedAt": "ISO-8601",
-  "plugin": { "version": "0.8.0" },
+  "plugin": { "version": "0.8.1" },
   "dsh": { "version": "0.4.0-rc.1", "enginesDsh": "^0.4.0-rc.1" },
   "client": {
     "applyStarted": true,
@@ -42,12 +43,12 @@
 
 ## Host 桥
 
-- 路由：`/api/plugins/dsh-project-scope/bridge`（exact；默认需要 DSH 鉴权）。
-- 必需请求头：`x-dsh-project-scope: 1`；缺失/错误返回 403。没有 CORS 支持，不处理浏览器预检。
-- `GET` → `{ pluginVersion, dshVersion, enginesDsh, bridge: "ready" }`。
-- `POST` → JSON 诊断快照，≤ 64 KiB；成功返回 `{ ok: true, receivedAt }`。413/400/403/405 错误不改变上一份快照。
-- Host 只做结构化白名单清洗：事件码必须匹配 `^[A-Za-z0-9][A-Za-z0-9_.:-]{0,119}$`，`issues` 最多 20 条、`recent` 最多 30 条，字符串超长截断，越界/非法条目丢弃；`state.latest` 仅保存在进程内存，不写盘、不写 session、不上传。
-- 客户端在页面加载、诊断变化后约 300ms 节流推送；桥不可用或未登录时静默降级，不影响侧边栏。
+- 传输：DSH Connection RPC 通道 `/project-scope`（与内置 Timeline 相同的鉴权/同源保护）。插件**不注册**自定义 HTTP 路由，也不使用自定义请求头或 CORS 例外。
+- 客户端用 `ctx.get('connection').rpc.call('/project-scope', ...)` 调用；Host 用 `ctx.connection.rpc.handle('/project-scope', ...)` 注册（需要 `connection` 与 `webServer` 服务）。两个服务缺失时不注册桥，但侧边栏仍可用。
+- `info` → `{ pluginVersion, dshVersion, enginesDsh, bridge: "ready" }`。
+- `snapshot` → 诊断快照；成功返回 `{ ok: true, receivedAt }`。只接受 owner Peer；非 owner 返回 `project-scope/forbidden`，未知端点返回 `project-scope/unknown-endpoint`，清洗失败返回 `project-scope/invalid-snapshot`，请求已取消返回 `project-scope/aborted`。任何失败都不改变上一份快照。
+- 尺寸与内容由 Host 白名单清洗约束：事件码必须匹配 `^[A-Za-z0-9][A-Za-z0-9_.:-]{0,119}$`，整棵树最多 4096 个值、字符串最多 512 字符，`issues` 最多 20 条、`recent` 最多 30 条；超限/非法载荷拒绝，超长 `issues`/`recent` 截断，越界/非法条目丢弃。`state.latest` 仅保存在进程内存，不写盘、不写 session、不上传。
+- 客户端在页面加载、诊断变化后约 300ms 节流推送。桥不可用、未登录或被拒绝时界面不阻塞；诊断面板会记录 `bridge.info_failed` 或 `bridge.push_failed_*` 稳定码，能用“最近事件”定位是鉴权、端点还是传输问题。
 
 ## `project_scope_doctor` 工具
 
@@ -79,7 +80,7 @@ recent          [ ...仅在 includeRecent=true 时... ]
 {
   "schema": "dsh-project-scope/backup@1",
   "exportedAt": "ISO-8601",
-  "pluginVersion": "0.8.0",
+  "pluginVersion": "0.8.1",
   "data": {
     "selectedWorkspace": "<key or null>",
     "favorites": [{ "key": "…", "at": 0 }],

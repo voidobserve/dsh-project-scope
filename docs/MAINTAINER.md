@@ -16,7 +16,7 @@ npm pack --dry-run
 
 - 纯逻辑放 `src/core/`，不要 require React 或读取 `window`；需要存储或 I/O 时以参数传入。
 - 浏览器/DSH 接口只放在 `src/client/`（能力探测、持久化、桥、UI）。视图函数不调用 hooks；hooks 固定在 `src/client/ui/sidebar.js` 顶层。
-- 颜色用 DSH 主题 token（`--dsw-*` / `--dsh-sidebar-*`），不要引入 DSH 的 Client UI 包；图标自己画。
+- 颜色用 DSH 主题 token（`--dsw-*` / `--dsh-sidebar-*`），不要引入 DSH 的 Client UI 包；图标自己画。按钮强调色用 `--dsw-alias-button-primary-fill` / `--dsw-alias-label-primary-foreground`，不要把中性色的 `--dsw-alias-brand-primary` 当按钮背景再配白字。
 - 不要手改 `client.js`；改 `src/` 后运行 `npm run build` 并一起提交。
 - 新增新的本地化文案时同时改 `src/client/i18n/en.js` 与 `zh.js`（测试/check 会比对键）。
 - 新增事件码只用 `[A-Za-z0-9_.:-]` token（Host 会丢弃含空格/斜杠的码）。
@@ -33,6 +33,7 @@ npm pack --dry-run
    - `uiWorkspace` 的 openSession/openWorkspace/startSession/pinSession/unpinSession/archiveSession/unarchiveSession/forkSession/editProject/pickDirectory；
    - `sessions.using`、`sessions.searchStream`、`sessions.binding.session.rename` 返回 `RemoteResult` 的语义；
    - `useSectionScroller`、`useSessionStatus`、`useDocumentPortal` 是否仍作为 slot props 提供；
+   - 客户端 `connection.rpc.call` 与 Host `connection.rpc.handle` 的通道/端点契约，以及 `package.json` 的 `dsh.client.inject` 是否仍包含 `@deepseek-ai/dsh-client-connection`；
    - 关联服务键使用 `:`（例如 `remote:desktopFiles`）；旧 `.` 只作过渡回退；
    - 0.4 的 Workspace environment/多目录模型、归档/固定字段、`WorkspaceView.path` 语义。
 4. 运行 `npm test`、`npm run check`；用离线 smoke 和 Host 测试验证。
@@ -53,7 +54,7 @@ npm pack --dry-run
 - 状态：运行中、等待批准、计划待审、等待回答、完成未读、处理失败。
 - 菜单在底边不裁剪（portal）；折叠侧栏/浅色/深色主题/窄宽度正常。
 - 数据与诊断：打开面板、复制/下载诊断、导出备份、导入并预览、清除排序、重置；刷新后数据仍在。
-- `project_scope_doctor` 工具在页面打开后可调用，返回 client.connected 与计数；页面关闭后应报告未连接而不是旧数据当新数据。
+- `project_scope_doctor` 工具在页面打开并可经 Connection RPC 上报后，返回 `host.bridge=true`、`client.connected=true` 与计数；页面关闭/刷新中应报告未连接而不是把旧数据当新数据。
 - 停用插件恢复内置侧边栏；重新启用插件后排序/收藏数据仍在。
 
 ## 发布

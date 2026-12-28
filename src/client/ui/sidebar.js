@@ -40,7 +40,7 @@ const { isSupportedDshVersion } = require('../../core/compat.js')
 const { VERSION } = require('../../core/version.js')
 const { createPersistence } = require('../persistence.js')
 const { resolveDesktopFiles, clientCapabilities, safeGet } = require('../capabilities.js')
-const { fetchHostInfo, pushDiagnostics } = require('../bridge.js')
+const { fetchHostInfo, hasRpc, pushDiagnostics } = require('../bridge.js')
 const { createDragController } = require('../drag.js')
 const { copyText, downloadJson, stamp } = require('../files.js')
 const { DocumentPortalLayer } = require('./portal.js')
@@ -77,12 +77,6 @@ function interpolate(template, params) {
     text = text.split('{' + key + '}').join(String(params[key]))
   }
   return text
-}
-
-function canBridge() {
-  return typeof window !== 'undefined'
-    && typeof window.fetch === 'function'
-    && typeof fetch === 'function'
 }
 
 function ProjectScope(props) {
@@ -158,6 +152,7 @@ function renderScope(props) {
   const lastProjectRef = React.useRef(null)
   const dragCommitRef = React.useRef(null)
   const dragCtlRef = React.useRef(null)
+  const bridgeRef = React.useRef({ info: 'idle', push: 'idle' })
   if (dragCtlRef.current === null) {
     dragCtlRef.current = createDragController({
       onState: (next) => setDrag(next),
@@ -170,6 +165,7 @@ function renderScope(props) {
   const sessionsService = safeGet(ctx, 'sessions')
   const workspacesService = safeGet(ctx, 'workspaces')
   const uiWorkspace = safeGet(ctx, 'uiWorkspace')
+  const connection = safeGet(ctx, 'connection')
   const desktopFiles = React.useMemo(() => resolveDesktopFiles(ctx), [ctx])
   const sessionsSnapshot = useStore(sessionsService && sessionsService.list)
   const workspacesSnapshot = useStore(workspacesService && workspacesService.list)
@@ -1557,22 +1553,43 @@ function renderScope(props) {
   }, [capabilities, diagnostics])
 
   React.useEffect(() => {
-    if (!canBridge()) return undefined
-    let cancelled = false
-    fetchHostInfo().then((info) => {
-      if (cancelled || !info || typeof info.dshVersion !== 'string') return
-      diagnostics.setInfo({ dshVersion: info.dshVersion })
+    if (!hasRpc(connection)) return undefined
+    const controller = new AbortController()
+    fetchHostInfo(connection, controller.signal).then((info) => {
+      if (controller.signal.aborted) return
+      if (info && info.bridge === 'ready') {
+        if (typeof info.dshVersion === 'string') diagnostics.setInfo({ dshVersion: info.dshVersion })
+        if (bridgeRef.current.info !== 'ok') {
+          bridgeRef.current.info = 'ok'
+          diagnostics.record('bridge.info_ok', 'info')
+        }
+      } else if (bridgeRef.current.info !== 'failed') {
+        bridgeRef.current.info = 'failed'
+        diagnostics.record('bridge.info_failed', 'warn')
+      }
     })
-    return () => { cancelled = true }
-  }, [diagnostics])
+    return () => controller.abort()
+  }, [connection, diagnostics])
 
   React.useEffect(() => {
-    if (!canBridge()) return undefined
+    if (!hasRpc(connection)) return undefined
+    if (typeof window === 'undefined' || typeof window.setTimeout !== 'function') return undefined
+    const controller = new AbortController()
     const timer = window.setTimeout(() => {
-      void pushDiagnostics(makeReport())
+      void pushDiagnostics(connection, makeReport(), controller.signal).then((result) => {
+        if (controller.signal.aborted) return
+        const key = result && result.ok ? 'ok' : 'failed_' + ((result && result.reason) || 'unknown')
+        if (bridgeRef.current.push === key) return
+        bridgeRef.current.push = key
+        if (key === 'ok') diagnostics.record('bridge.connected', 'info')
+        else diagnostics.record('bridge.push_' + key, 'warn')
+      })
     }, 300)
-    return () => window.clearTimeout(timer)
-  }, [diagState && diagState.rev, diagnostics])
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [diagState && diagState.rev, diagnostics, connection])
 
   React.useEffect(() => {
     if (!notice) return undefined

@@ -1,7 +1,5 @@
 'use strict'
 
-const { BRIDGE_HEADER } = require('../core/version.js')
-
 const REQUIRED_SESSION_METHODS = ['list']
 const REQUIRED_WORKSPACE_METHODS = ['list']
 const REQUIRED_UI_METHODS = [
@@ -73,5 +71,4 @@ module.exports = {
   inspectCoreServices,
   resolveDesktopFiles,
   clientCapabilities,
-  BRIDGE_HEADER,
 }
