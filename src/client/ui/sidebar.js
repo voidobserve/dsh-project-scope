@@ -40,6 +40,7 @@ const { isSupportedDshVersion } = require('../../core/compat.js')
 const { VERSION } = require('../../core/version.js')
 const { createPersistence } = require('../persistence.js')
 const { resolveDesktopFiles, clientCapabilities, safeGet } = require('../capabilities.js')
+const { ACTIONS, collectPermissionSpecs, createAccessReader } = require('../access.js')
 const { fetchHostInfo, hasRpc, pushDiagnostics } = require('../bridge.js')
 const { createDragController } = require('../drag.js')
 const { copyText, downloadJson, stamp } = require('../files.js')
@@ -61,6 +62,42 @@ function useStore(store) {
   }, [store])
   if (!store || typeof store.getSnapshot !== 'function') return undefined
   return store.getSnapshot()
+}
+
+// Subscribe to every access source the current view can ask about. The shared
+// sources are identity-stable, so one listener lets permission changes
+// (including viewer grants/revocations) re-render without remounting rows.
+function useAccessSubscription(remoteAccess, specs) {
+  const [, bump] = React.useReducer((value) => value + 1, 0)
+  const key = specs.map((spec) => spec.join('\u0000')).join('\u0001')
+  React.useEffect(() => {
+    if (!remoteAccess || typeof remoteAccess.source !== 'function' || specs.length === 0) return undefined
+    const seen = new Set()
+    const unsubscribes = []
+    for (const [kind, id, action] of specs) {
+      const sourceKey = kind + '\u0000' + id + '\u0000' + action
+      if (seen.has(sourceKey)) continue
+      seen.add(sourceKey)
+      try {
+        const source = remoteAccess.source(kind, id, action)
+        if (source && typeof source.subscribe === 'function') {
+          const unsubscribe = source.subscribe(bump)
+          if (typeof unsubscribe === 'function') unsubscribes.push(unsubscribe)
+        }
+      } catch {
+        // An unavailable source keeps the fail-open display; the Host still decides.
+      }
+    }
+    return () => {
+      for (const unsubscribe of unsubscribes) {
+        try {
+          unsubscribe()
+        } catch {
+          // A torn-down source must not break the sidebar effect cleanup.
+        }
+      }
+    }
+  }, [remoteAccess, key])
 }
 
 function safeLocalStorage() {
@@ -152,7 +189,9 @@ function renderScope(props) {
   const lastProjectRef = React.useRef(null)
   const dragCommitRef = React.useRef(null)
   const dragCtlRef = React.useRef(null)
-  const bridgeRef = React.useRef({ info: 'idle', push: 'idle' })
+  const bridgeRef = React.useRef({ info: 'idle', push: 'idle', dshVersion: null })
+  const servicesRef = React.useRef(null)
+  const reportedRef = React.useRef({ capabilities: null, storage: null })
   if (dragCtlRef.current === null) {
     dragCtlRef.current = createDragController({
       onState: (next) => setDrag(next),
@@ -162,16 +201,38 @@ function renderScope(props) {
     })
   }
 
-  const sessionsService = safeGet(ctx, 'sessions')
-  const workspacesService = safeGet(ctx, 'workspaces')
-  const uiWorkspace = safeGet(ctx, 'uiWorkspace')
-  const connection = safeGet(ctx, 'connection')
+  // Cordis returns a fresh tracing Proxy for tracked services on every ctx.get().
+  // Keep the first set for the component lifetime so hook dependency arrays stay
+  // stable; otherwise memoized capability/storage patches fire on every render
+  // and keep resetting the bridge push timer.
+  if (servicesRef.current === null) {
+    const sessions = safeGet(ctx, 'sessions')
+    const workspaces = safeGet(ctx, 'workspaces')
+    servicesRef.current = {
+      sessions,
+      workspaces,
+      uiWorkspace: safeGet(ctx, 'uiWorkspace'),
+      connection: safeGet(ctx, 'connection'),
+      remoteAccess: safeGet(ctx, 'remoteAccess'),
+      sessionsList: sessions && sessions.list,
+      workspacesList: workspaces && workspaces.list,
+      environments: workspaces && workspaces.environments,
+    }
+  }
+  const stableServices = servicesRef.current
+  const sessionsService = stableServices.sessions
+  const workspacesService = stableServices.workspaces
+  const uiWorkspace = stableServices.uiWorkspace
+  const connection = stableServices.connection
+  const remoteAccess = stableServices.remoteAccess
+  const access = createAccessReader(remoteAccess)
   const desktopFiles = React.useMemo(() => resolveDesktopFiles(ctx), [ctx])
-  const sessionsSnapshot = useStore(sessionsService && sessionsService.list)
-  const workspacesSnapshot = useStore(workspacesService && workspacesService.list)
-  const environments = useStore(workspacesService && workspacesService.environments)
+  const sessionsSnapshot = useStore(stableServices.sessionsList)
+  const workspacesSnapshot = useStore(stableServices.workspacesList)
+  const environments = useStore(stableServices.environments)
   const diagState = useStore(diagnostics)
   const statusMap = typeof props.useSessionStatus === 'function' ? props.useSessionStatus((value) => value) : null
+  const contextMenu = typeof props.useContextMenu === 'function' ? props.useContextMenu() : null
   const sectionScroller = typeof props.useSectionScroller === 'function' ? props.useSectionScroller() : null
   const bindScrollerRef = sectionScroller && sectionScroller.bindScrollerRef
 
@@ -265,6 +326,10 @@ function renderScope(props) {
     archivedIds,
   }), [allProjectRows, sessionSortMode, sessionEntry, workspacesSnapshot])
   const rows = React.useMemo(() => orderedAllRows.filter((row) => showArchived || !archivedSet.has(row.id)), [orderedAllRows, showArchived, workspacesSnapshot])
+  const accessSessionIds = allProjectRows.map((row) => row.id)
+  if (rowMenu && accessSessionIds.indexOf(rowMenu.id) === -1) accessSessionIds.push(rowMenu.id)
+  const accessSpecs = collectPermissionSpecs({ projects, sessionIds: accessSessionIds })
+  useAccessSubscription(remoteAccess, accessSpecs)
 
   const projectTitle = (project) => {
     if (!project) return t0('switcherLabel')
@@ -282,15 +347,73 @@ function renderScope(props) {
   })
 
   const capabilities = React.useMemo(() => clientCapabilities({
-    services: { sessions: sessionsService, workspaces: workspacesService, uiWorkspace },
+    services: { sessions: sessionsService, workspaces: workspacesService, uiWorkspace, remoteAccess },
     props,
     desktopFiles,
-  }), [sessionsService, workspacesService, uiWorkspace, props.ctx, desktopFiles])
+  }), [sessionsService, workspacesService, uiWorkspace, remoteAccess, props.ctx, desktopFiles])
   const hasSearch = capabilities.search
   const hasAddProject = capabilities.addProject
   const hasEditProject = capabilities.editProject
   const canRenameSession = typeof (sessionsService && sessionsService.using) === 'function'
   const hasRemoveProject = typeof (workspacesService && workspacesService.delete) === 'function'
+  const canAddProject = hasAddProject
+    && access.global(ACTIONS.pickDirectory)
+    && access.global(ACTIONS.createWorkspace)
+  const canRevealFolder = canReveal && access.global(ACTIONS.openDesktopPath)
+  const canSearchHost = hasSearch && access.global(ACTIONS.searchSessions)
+  // A project can aggregate several Workspaces and has no primary when its
+  // members sit below the grouped root (for example a code/project-* tree).
+  // Resolve a concrete member so "new session" and "edit workspace" work there
+  // too: current session's Workspace first, then primary, most recent, first.
+  const projectWorkspaceId = (project) => {
+    if (!project || project.isUngrouped) return null
+    const memberIds = Array.isArray(project.workspaceIds) ? project.workspaceIds : []
+    if (memberIds.length === 0) return null
+    const rows = workspaces.filter((workspace) => memberIds.indexOf(workspace.id) !== -1)
+    if (rows.length === 0) return null
+    if (currentSessionId) {
+      const active = rows.find((workspace) => workspace.sessionIds.indexOf(currentSessionId) !== -1)
+      if (active) return active.id
+    }
+    if (project.primaryWorkspaceId) return project.primaryWorkspaceId
+    let bestId = rows[0].id
+    let latest = Number.NEGATIVE_INFINITY
+    for (const workspace of rows) {
+      for (const id of workspace.sessionIds) {
+        const row = byId[id]
+        if (!row) continue
+        const stamp = lastActivity(row) || 0
+        if (stamp > latest) {
+          latest = stamp
+          bestId = workspace.id
+        }
+      }
+    }
+    return bestId
+  }
+  const canCreateInProject = (project) => {
+    const workspaceId = projectWorkspaceId(project)
+    return Boolean(workspaceId && access.workspace(workspaceId, ACTIONS.createSession))
+  }
+  const canEditWorkspace = (workspaceId) => Boolean(
+    hasEditProject && workspaceId && access.workspace(workspaceId, ACTIONS.renameWorkspace),
+  )
+  const canRemoveProject = (project) => Boolean(
+    project && !project.isUngrouped && hasRemoveProject
+    && (project.members.length === 0
+      || project.members.every((member) => access.workspace(member.id, ACTIONS.deleteWorkspace))),
+  )
+  const canPinRow = (row) => Boolean(
+    row && access.session(row.id, pinnedSet.has(row.id) ? ACTIONS.unpinSession : ACTIONS.pinSession),
+  )
+  const canArchiveRow = (row) => Boolean(
+    row && access.session(row.id, archivedSet.has(row.id) ? ACTIONS.unarchiveSession : ACTIONS.archiveSession),
+  )
+  const canRenameRow = (row) => Boolean(
+    row && canRenameSession && access.session(row.id, ACTIONS.renameSession),
+  )
+  const canForkRow = (row) => Boolean(row && access.session(row.id, ACTIONS.forkSession))
+  const canNewSession = canCreateInProject(selected)
   const mergeTargets = orderedProjects.filter((project) => !project.isUngrouped && (!selected || project.key !== selected.key))
   const hasCustomTitle = (project) => Boolean(project && Object.prototype.hasOwnProperty.call(titles, project.key))
   const visibleCount = (project) => (project ? project.sessionIds.reduce((total, id) => total + (byId[id] && !archivedSet.has(id) ? 1 : 0), 0) : 0)
@@ -370,6 +493,7 @@ function renderScope(props) {
     loading: searchData.loading,
     error: searchData.error,
     supported: hasSearch,
+    hostAllowed: canSearchHost,
     titleMatches: searchData.title,
     contentMatches: searchData.content,
   }
@@ -431,6 +555,11 @@ function renderScope(props) {
   }
 
   function openWorkspaceSafe(workspaceId) {
+    if (!workspaceId || !access.workspace(workspaceId, ACTIONS.createSession)) {
+      diagnostics.record('action.open_workspace_failed', 'warn')
+      notify(t0('openFailed'), 'error')
+      return
+    }
     try {
       Promise.resolve(uiWorkspace.openWorkspace(workspaceId)).catch(() => {
         diagnostics.record('action.open_workspace_failed', 'warn')
@@ -446,6 +575,23 @@ function renderScope(props) {
     setMenuOpen(false)
     setProjectMenu(false)
     setRowMenu(null)
+  }
+
+  // Right-click (and the ContextMenu key/Shift+F10) opens DSH's shared session
+  // menu. Our own dropdowns are closed first so the two menus cannot overlap;
+  // getTriggerProps also keeps our Enter/Alt+Arrow row handler intact.
+  function sessionTriggerProps(row, handlers) {
+    const base = Object.assign({}, handlers || {})
+    if (typeof base.onContextMenu !== 'function') base.onContextMenu = () => closeMenus()
+    if (!row || row.blank === true || !contextMenu || typeof contextMenu.getTriggerProps !== 'function') return base
+    try {
+      return contextMenu.getTriggerProps(
+        { kind: 'session', value: { sessionId: row.id, displayTitle: sessionTitle(row) } },
+        base,
+      )
+    } catch {
+      return base
+    }
   }
 
   function rootRect() {
@@ -542,27 +688,29 @@ function renderScope(props) {
       openSessionSafe(target.id)
       return
     }
-    if (project.primaryWorkspaceId) openWorkspaceSafe(project.primaryWorkspaceId)
+    const workspaceId = projectWorkspaceId(project)
+    if (workspaceId && canCreateInProject(project)) openWorkspaceSafe(workspaceId)
   }
 
   function newSession() {
-    if (!selected || !selected.primaryWorkspaceId) return
+    const workspaceId = projectWorkspaceId(selected)
+    if (!selected || !workspaceId || !canCreateInProject(selected)) return
     closeMenus()
     try {
       if (typeof uiWorkspace.startSession === 'function') {
-        uiWorkspace.startSession(selected.primaryWorkspaceId)
+        uiWorkspace.startSession(workspaceId)
       } else {
-        openWorkspaceSafe(selected.primaryWorkspaceId)
+        openWorkspaceSafe(workspaceId)
       }
     } catch {
-      openWorkspaceSafe(selected.primaryWorkspaceId)
+      openWorkspaceSafe(workspaceId)
     }
     diagnostics.record('action.new_session', 'info')
   }
 
   async function addProject() {
     closeMenus()
-    if (!hasAddProject) {
+    if (!canAddProject) {
       notify(t0('addProjectUnsupported'), 'error')
       return
     }
@@ -585,7 +733,7 @@ function renderScope(props) {
   }
 
   function editWorkspace(workspaceId) {
-    if (typeof uiWorkspace.editProject !== 'function') {
+    if (!canEditWorkspace(workspaceId)) {
       diagnostics.record('action.edit_project_failed', 'warn')
       notify(t0('editProjectFailed'), 'error')
       return
@@ -600,12 +748,13 @@ function renderScope(props) {
 
   function editSelectedWorkspace() {
     setProjectMenu(false)
-    if (!selected || !selected.primaryWorkspaceId) return
-    editWorkspace(selected.primaryWorkspaceId)
+    const workspaceId = projectWorkspaceId(selected)
+    if (!workspaceId) return
+    editWorkspace(workspaceId)
   }
 
   async function revealPath(path) {
-    if (!desktopFiles || typeof desktopFiles.open !== 'function' || !path) {
+    if (!canRevealFolder || !desktopFiles || typeof desktopFiles.open !== 'function' || !path) {
       diagnostics.record('action.reveal_failed', 'warn')
       notify(t0('openFolderFailed'), 'error')
       return
@@ -814,7 +963,7 @@ function renderScope(props) {
 
   async function removeProject(project) {
     if (!project || project.isUngrouped) return
-    if (!hasRemoveProject) {
+    if (!canRemoveProject(project)) {
       diagnostics.record('action.remove_failed', 'warn')
       notify(t0('removeFailed'), 'error')
       return
@@ -872,6 +1021,11 @@ function renderScope(props) {
 
   async function archiveSession(row) {
     setRowMenu(null)
+    if (!canArchiveRow(row)) {
+      diagnostics.record('action.archive_failed', 'warn')
+      notify(t0('archiveFailed'), 'error')
+      return
+    }
     try {
       await uiWorkspace.archiveSession(row.id)
     } catch (error) {
@@ -892,6 +1046,11 @@ function renderScope(props) {
 
   async function unarchiveRow(row) {
     setRowMenu(null)
+    if (!canArchiveRow(row)) {
+      diagnostics.record('action.unarchive_failed', 'warn')
+      notify(t0('unarchiveFailed'), 'error')
+      return
+    }
     try {
       await uiWorkspace.unarchiveSession(row.id)
     } catch {
@@ -902,6 +1061,11 @@ function renderScope(props) {
 
   async function forkSession(row) {
     setRowMenu(null)
+    if (!canForkRow(row)) {
+      diagnostics.record('action.fork_failed', 'warn')
+      notify(t0('forkFailed'), 'error')
+      return
+    }
     try {
       const childId = await uiWorkspace.forkSession(row.id)
       if (childId) openSessionSafe(childId)
@@ -923,6 +1087,11 @@ function renderScope(props) {
 
   async function togglePin(row) {
     const pinned = pinnedSet.has(row.id)
+    if (!canPinRow(row)) {
+      diagnostics.record('action.pin_failed', 'warn')
+      notify(t0('pinFailed'), 'error')
+      return
+    }
     try {
       if (pinned) await uiWorkspace.unpinSession(row.id)
       else await uiWorkspace.pinSession(row.id)
@@ -943,7 +1112,7 @@ function renderScope(props) {
   }
 
   function startRowRename(row) {
-    if (!row || archivedSet.has(row.id) || !canRenameSession) return
+    if (!row || archivedSet.has(row.id) || !canRenameRow(row)) return
     setRowMenu(null)
     cancelEdit.current = false
     renameGuard.current = false
@@ -966,7 +1135,7 @@ function renderScope(props) {
     renameGuard.current = true
     setRenamingId(null)
     try {
-      if (!canRenameSession) throw new Error('rename unavailable')
+      if (!canRenameRow(byId[id])) throw new Error('rename unavailable')
       const result = await sessionsService.using(id, { source: 'controllerOperation' }, (reference) => reference.binding.session.rename(title))
       if (result && result.ok === false) throw new Error('rename refused')
     } catch (error) {
@@ -1044,7 +1213,7 @@ function renderScope(props) {
   function onRowDoubleClick(event, row) {
     if (event && typeof event.preventDefault === 'function') event.preventDefault()
     if (dragCtlRef.current && dragCtlRef.current.shouldIgnoreClick && dragCtlRef.current.shouldIgnoreClick()) return
-    if (archivedSet.has(row.id) || !canRenameSession) return
+    if (archivedSet.has(row.id) || !canRenameRow(row)) return
     startRowRename(row)
   }
 
@@ -1235,11 +1404,11 @@ function renderScope(props) {
     const pinned = pinnedSet.has(row.id)
     const entries = []
     if (archived) {
-      entries.push({ key: 'unarchive', label: t0('unarchive'), run: () => { void unarchiveRow(row) } })
+      if (canArchiveRow(row)) entries.push({ key: 'unarchive', label: t0('unarchive'), run: () => { void unarchiveRow(row) } })
     } else {
-      entries.push({ key: 'pin', label: pinned ? t0('unpin') : t0('pin'), run: () => { void togglePin(row) } })
-      if (canRenameSession) entries.push({ key: 'rename', label: t0('rename'), run: () => startRowRename(row) })
-      entries.push({ key: 'fork', label: t0('fork'), run: () => { void forkSession(row) } })
+      if (canPinRow(row)) entries.push({ key: 'pin', label: pinned ? t0('unpin') : t0('pin'), run: () => { void togglePin(row) } })
+      if (canRenameRow(row)) entries.push({ key: 'rename', label: t0('rename'), run: () => startRowRename(row) })
+      if (canForkRow(row)) entries.push({ key: 'fork', label: t0('fork'), run: () => { void forkSession(row) } })
       entries.push({ key: 'copy', label: t0('copyId'), run: () => { void copySessionId(row) } })
       entries.push({
         key: 'assign',
@@ -1253,7 +1422,7 @@ function renderScope(props) {
         entries.push({ key: 'up', label: t0('moveUp'), run: () => moveSessionByOffset(row, -1) })
         entries.push({ key: 'down', label: t0('moveDown'), run: () => moveSessionByOffset(row, 1) })
       }
-      entries.push({ key: 'archive', label: t0('archive'), run: () => { void archiveSession(row) } })
+      if (canArchiveRow(row)) entries.push({ key: 'archive', label: t0('archive'), run: () => { void archiveSession(row) } })
       if (sessionRules[row.id] !== undefined) {
         entries.push({ key: 'follow', label: t0('scopeSessionFollow'), run: () => clearSessionAssign(row.id) })
       }
@@ -1541,24 +1710,45 @@ function renderScope(props) {
   }, [diagnostics])
 
   React.useEffect(() => {
-    diagnostics.setStorage({
+    const next = {
       available: persistence.available,
       counts,
       issues: persistence.issueCount(),
-    })
+    }
+    const previous = reportedRef.current.storage
+    if (previous
+      && previous.available === next.available
+      && previous.issues === next.issues
+      && JSON.stringify(previous.counts) === JSON.stringify(next.counts)) {
+      return
+    }
+    reportedRef.current.storage = next
+    diagnostics.setStorage(next)
   }, [counts, diagnostics])
 
   React.useEffect(() => {
+    const previous = reportedRef.current.capabilities
+    if (previous && Object.keys(capabilities).every((key) => previous[key] === capabilities[key])) return
+    reportedRef.current.capabilities = { ...capabilities }
     diagnostics.setLifecycle({ capabilities })
   }, [capabilities, diagnostics])
 
   React.useEffect(() => {
-    if (!hasRpc(connection)) return undefined
+    if (!hasRpc(connection)) {
+      if (bridgeRef.current.info !== 'missing') {
+        bridgeRef.current.info = 'missing'
+        diagnostics.record('bridge.rpc_missing', 'warn')
+      }
+      return undefined
+    }
     const controller = new AbortController()
     fetchHostInfo(connection, controller.signal).then((info) => {
       if (controller.signal.aborted) return
       if (info && info.bridge === 'ready') {
-        if (typeof info.dshVersion === 'string') diagnostics.setInfo({ dshVersion: info.dshVersion })
+        if (typeof info.dshVersion === 'string' && bridgeRef.current.dshVersion !== info.dshVersion) {
+          bridgeRef.current.dshVersion = info.dshVersion
+          diagnostics.setInfo({ dshVersion: info.dshVersion })
+        }
         if (bridgeRef.current.info !== 'ok') {
           bridgeRef.current.info = 'ok'
           diagnostics.record('bridge.info_ok', 'info')
@@ -1573,10 +1763,17 @@ function renderScope(props) {
 
   React.useEffect(() => {
     if (!hasRpc(connection)) return undefined
-    if (typeof window === 'undefined' || typeof window.setTimeout !== 'function') return undefined
+    if (typeof window === 'undefined'
+      || typeof window.setTimeout !== 'function'
+      || typeof window.setInterval !== 'function'
+      || typeof window.clearInterval !== 'function') return undefined
     const controller = new AbortController()
-    const timer = window.setTimeout(() => {
+    let busy = false
+    const push = () => {
+      if (busy || controller.signal.aborted) return
+      busy = true
       void pushDiagnostics(connection, makeReport(), controller.signal).then((result) => {
+        busy = false
         if (controller.signal.aborted) return
         const key = result && result.ok ? 'ok' : 'failed_' + ((result && result.reason) || 'unknown')
         if (bridgeRef.current.push === key) return
@@ -1584,9 +1781,14 @@ function renderScope(props) {
         if (key === 'ok') diagnostics.record('bridge.connected', 'info')
         else diagnostics.record('bridge.push_' + key, 'warn')
       })
-    }, 300)
+    }
+    const timer = window.setTimeout(push, 300)
+    // A snapshot older than five minutes is reported as stale, so a live page
+    // renews it well inside that window even when nothing else changes.
+    const heartbeat = window.setInterval(push, 120000)
     return () => {
       window.clearTimeout(timer)
+      window.clearInterval(heartbeat)
       controller.abort()
     }
   }, [diagState && diagState.rev, diagnostics, connection])
@@ -1612,8 +1814,9 @@ function renderScope(props) {
     const activeRows = project.sessionIds.map((id) => byId[id]).filter((row) => row && !archivedSet.has(row.id))
     const localTitles = titleMatches(activeRows, query)
     const supported = typeof (sessionsService && sessionsService.searchStream) === 'function'
-    setSearchData({ loading: supported, error: false, title: localTitles, content: [] })
-    if (!supported) return undefined
+    const allowed = supported && canSearchHost
+    setSearchData({ loading: allowed, error: false, title: localTitles, content: [] })
+    if (!allowed) return undefined
     let cancelled = false
     const controller = new AbortController()
     const timer = setTimeout(async () => {
@@ -1654,7 +1857,7 @@ function renderScope(props) {
       clearTimeout(timer)
       controller.abort()
     }
-  }, [searchQuery, resolvedKey, sessionsSnapshot, workspacesSnapshot, sessionRules, projects])
+  }, [searchQuery, resolvedKey, sessionsSnapshot, workspacesSnapshot, sessionRules, projects, canSearchHost])
 
   React.useEffect(() => () => {
     if (dragCtlRef.current) dragCtlRef.current.dispose()
@@ -1708,13 +1911,24 @@ function renderScope(props) {
     bindMenuScroll,
     bindScrollerRef,
     mergeTargets,
-    hasAddProject,
+    hasAddProject: canAddProject,
+    addProjectSupported: hasAddProject,
     hasEditProject,
     hasRemoveProject,
     hasSearch,
     hasCustomTitle,
-    canReveal,
+    canReveal: canRevealFolder,
     canRenameSession,
+    canCreateInProject,
+    canNewSession,
+    projectWorkspaceId,
+    canEditWorkspace,
+    canRemoveProject,
+    canPinRow,
+    canArchiveRow,
+    canRenameRow,
+    canForkRow,
+    sessionTriggerProps,
     projectSortMode: projectMode,
     sessionSortMode,
     search,
@@ -1788,12 +2002,19 @@ function renderScope(props) {
   const toolbarNode = selected ? renderSessionToolbar(c) : null
   const areaNode = renderSessionArea(c)
 
+  const footerNewWorkspace = selected ? projectWorkspaceId(selected) : null
+  const footerNewUnavailable = !selected || !footerNewWorkspace
+  const footerNewTitle = canNewSession
+    ? t0('newSession')
+    : footerNewUnavailable
+      ? t0('newSessionUnavailable')
+      : t0('newSessionDenied')
   const footerButtonNew = h('button', {
     type: 'button',
     className: 'psx-new',
     onClick: newSession,
-    disabled: !selected || !selected.primaryWorkspaceId,
-    title: selected && selected.primaryWorkspaceId ? t0('newSession') : t0('noSessions'),
+    disabled: !canNewSession,
+    title: footerNewTitle,
   }, icons.plus(), h('span', null, t0('newSession')))
 
   const footerNode = h('div', { className: 'psx-footer' },

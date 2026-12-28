@@ -8,7 +8,7 @@
 - `action.open_failed`、`action.open_workspace_failed`、`action.pin_failed`、`action.archive_failed`、`action.unarchive_failed`、`action.fork_failed`、`action.rename_failed`、`action.copy_failed`
 - `action.add_project_failed`、`action.edit_project_failed`、`action.remove_failed`、`action.reveal_failed`、`action.import_failed`、`action.export_backup_failed`、`action.reset_failed`
 - `storage.parse_failed`、`storage.recovery_failed`、`storage.write_failed`、`storage.unavailable`、`search.failed`、`backup.invalid`
-- `bridge.info_ok`、`bridge.info_failed`、`bridge.connected`、`bridge.push_failed_forbidden`、`bridge.push_failed_http_401`（前缀固定，后缀是稳定原因 token）
+- `bridge.info_ok`、`bridge.info_failed`、`bridge.connected`、`bridge.rpc_missing`、`bridge.push_failed_*`（`push_failed_` 后的后缀是稳定原因 token，例如 `forbidden`、`unknown`）
 
 `diagnostics.report()` 生成：
 
@@ -16,7 +16,7 @@
 {
   "schema": "dsh-project-scope/diagnostics@1",
   "generatedAt": "ISO-8601",
-  "plugin": { "version": "0.8.1" },
+  "plugin": { "version": "0.9.0" },
   "dsh": { "version": "0.4.0-rc.1", "enginesDsh": "^0.4.0-rc.1" },
   "client": {
     "applyStarted": true,
@@ -37,7 +37,7 @@
 }
 ```
 
-诊断快照**不含**绝对路径、UNC 路径、工程名、会话标题、会话 ID、用户名、正文、剪贴板、凭据。`capabilities.accessHooks` 仅表示检测到 hook，不代表所有操作已做权限门控（见限制）。
+诊断快照**不含**绝对路径、UNC 路径、工程名、会话标题、会话 ID、用户名、正文、剪贴板、凭据。`capabilities.accessHooks` 表示检测到了 DSH 的权限 hooks；0.9.0 起界面实际操作通过 `remoteAccess.source(kind, id, action)` 逐项读取授权并在权限变化时重新渲染。`remoteAccess` 服务缺失时保持控件可用（由 Host 最终裁决），读取某个 source 抛错时按拒绝显示。
 
 在 UI 里可复制摘要或下载 JSON。它只保存在你点击保存的位置，不会自动上传。
 
@@ -48,7 +48,7 @@
 - `info` → `{ pluginVersion, dshVersion, enginesDsh, bridge: "ready" }`。
 - `snapshot` → 诊断快照；成功返回 `{ ok: true, receivedAt }`。只接受 owner Peer；非 owner 返回 `project-scope/forbidden`，未知端点返回 `project-scope/unknown-endpoint`，清洗失败返回 `project-scope/invalid-snapshot`，请求已取消返回 `project-scope/aborted`。任何失败都不改变上一份快照。
 - 尺寸与内容由 Host 白名单清洗约束：事件码必须匹配 `^[A-Za-z0-9][A-Za-z0-9_.:-]{0,119}$`，整棵树最多 4096 个值、字符串最多 512 字符，`issues` 最多 20 条、`recent` 最多 30 条；超限/非法载荷拒绝，超长 `issues`/`recent` 截断，越界/非法条目丢弃。`state.latest` 仅保存在进程内存，不写盘、不写 session、不上传。
-- 客户端在页面加载、诊断变化后约 300ms 节流推送。桥不可用、未登录或被拒绝时界面不阻塞；诊断面板会记录 `bridge.info_failed` 或 `bridge.push_failed_*` 稳定码，能用“最近事件”定位是鉴权、端点还是传输问题。
+- 客户端在页面加载、诊断变化后约 300ms 防抖推送，并每 2 分钟发送一次心跳重推，避免页面长时间无变化时快照超过 5 分钟过期。相同的能力/存储/生命周期值不会重复触发推送（store 对相同值不 emit，组件也固定 DSH 服务引用，避免 Cordis 每次 `ctx.get()` 返回的新 Proxy 反复触发 effect）。推送结果码未变化时不重复记录 `bridge.connected`/`bridge.push_failed_*`，因此心跳续期通常不会新增事件条数。桥不可用、未登录或被拒绝时界面不阻塞；诊断面板会记录 `bridge.rpc_missing`、`bridge.info_failed` 或 `bridge.push_failed_*` 稳定码，能用“最近事件”定位是服务/鉴权/端点还是传输问题。
 
 ## `project_scope_doctor` 工具
 
@@ -67,7 +67,7 @@ issues          [ ...清洗后的客户端 issues... ]
 recent          [ ...仅在 includeRecent=true 时... ]
 ```
 
-- `not_connected`：没有快照或快照超过 5 分钟。超时快照仍会附带 `stale:true`、`ageMs`，但 `client.connected=false`，不会把旧快照说成实时。
+- `not_connected`：没有快照或快照超过 5 分钟。超时快照仍会附带 `stale:true`、`ageMs`，但 `client.connected=false`，不会把旧快照说成实时。正常打开的页面有两个续期来源：页面启动/诊断变化时约 300ms 防抖推送，以及每 2 分钟一次的心跳。
 - `incompatible`：能解析 DSH 版本且不属于 0.4.x；无法读取版本时 `dsh.supported=null`，不会误判。
 - `degraded`：客户端已连接但 `mounted !== true`、有 issues、或 storage.issues > 0。
 - 工具不返回路径、工程名、会话标题/ID，也不会修改用户数据。需要详细数据时让用户从 UI 导出备份/诊断。
@@ -80,7 +80,7 @@ recent          [ ...仅在 includeRecent=true 时... ]
 {
   "schema": "dsh-project-scope/backup@1",
   "exportedAt": "ISO-8601",
-  "pluginVersion": "0.8.1",
+  "pluginVersion": "0.9.0",
   "data": {
     "selectedWorkspace": "<key or null>",
     "favorites": [{ "key": "…", "at": 0 }],

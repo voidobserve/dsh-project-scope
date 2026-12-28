@@ -6,6 +6,23 @@
 
 ## 未发布
 
+## 0.9.0 — 2026-12-28
+
+### 新增
+- **权限门控**：会话操作（置顶/取消置顶、重命名、归档/取消归档、分叉）和工程操作（新建会话、编辑/移除工程、打开文件夹、添加工程、Host 全文搜索）按 DSH 的 `remoteAccess` 权限状态隐藏或禁用；权限变化会实时反映到界面。本地操作（复制 ID、本地标题、排序与归属）不受权限影响。
+- **会话行原生右键菜单**：接入 `useContextMenu`，恢复 DSH 原生的「标为已读/未读」、重命名、分叉、复制 ID、归档、在应用中打开等右键动作；自定义 `⋯` 菜单继续提供归到工程、上移/下移等本地操作。
+- 诊断桥增加 **2 分钟心跳**，保持快照在 DSH 的 5 分钟过期窗口内有效；新增 `bridge.rpc_missing` 事件。
+- 权限不足时提供准确提示：`addProjectDenied`、`searchPermissionDenied`、`newSessionDenied`、`newSessionUnavailable`。
+
+### 修复
+- **聚合工程无法新建会话**：没有主工作区（例如 `code` / `project-*` 规则合并出的工程）时，按“当前会话所在工作区 → 主工作区 → 最近会话所在工作区 → 首个成员”解析；底部「新建会话」和切换到空工程时均可正常创建。标题栏「编辑工程」同样使用解析后的工作区。
+- **删除重复的新建会话入口**：去掉标题栏的 `+`，只保留底部带文字的「新建会话」。禁用时按原因显示“没有可用工作区”或“当前权限不允许”，不再把有会话的工程误报为“这个工程还没有会话”。
+- **诊断桥快照不续期**：Cordis 对 `ctx.get()` 返回的服务对象每次都是新的 tracing Proxy，导致能力/存储相关 effect 每帧写入并重置 300ms 推送防抖；现在在组件内固定服务引用，诊断 setter 对相同值不再 emit，并加入心跳。已在 DSH 0.4.0-rc.1 实测 `project_scope_doctor` 返回 `status: "ok"`、`client.connected: true`。
+
+### 兼容
+- 客户端 `inject` 增加 `remoteAccess`，`package.json` 的 `dsh.client.inject` 增加 `@deepseek-ai/dsh-api-remote-access`。
+- 客户端代码变更会被 DSH 的 HMR 自动热替换（约 500ms 文件轮询）；Host 侧代码变更仍需重载插件或重启 DSH。
+
 ## 0.8.1 — 2026-12-28
 
 ### 修复
@@ -16,7 +33,7 @@
 - 诊断桥改走 DSH Connection RPC 通道（`/project-scope` 的 `info` / `snapshot`），不再注册自建
   `/api/plugins/...` HTTP 路由，也不再依赖自定义请求头。客户端用 `connection.rpc.call` 上报，
   Host 用 `connection.rpc.handle` 注册并按 owner Peer 限制访问；修复刷新后 Host 仍收不到客户端
-  快照、`project_scope_doctor` 一直报 `not_connected` 的问题（端到端需刷新页面后确认）。
+  快照、`project_scope_doctor` 一直报 `not_connected` 的问题；端到端稳定性修复见 0.9.0。
 - 诊断事件新增 `bridge.info_ok`、`bridge.info_failed`、`bridge.connected`、
   `bridge.push_failed_*`，方便从面板判断桥接是否成功。
 

@@ -352,6 +352,25 @@ function addDemoSession(services, workspaceIndex, id, title, updatedAt) {
   services.sessions.list.getSnapshot().byId[id] = session(id, title, updatedAt)
 }
 
+// Default-allow access state keyed like the real remoteAccess sources; entries
+// listed in `deny` answer false, everything else answers true.
+function makeRemoteAccess({ deny = [] } = {}) {
+  const denied = new Set(deny)
+  return {
+    source(kind, id, action) {
+      const key = `${kind}:${id}:${action}`
+      return {
+        getSnapshot: () => !denied.has(key),
+        subscribe: () => () => {},
+      }
+    },
+  }
+}
+
+function menuLabels(node) {
+  return collectText(node).join(' | ').split(' | ').map((item) => item.trim()).filter(Boolean)
+}
+
 // -------------------------------------------------------------------- checks
 
 const failures = []
@@ -1009,6 +1028,128 @@ await acheck('shows a visible error when pinning is refused', async () => {
   await tick()
   const text = collectText(app.renderTree()).join(' | ')
   if (!text.includes('pinFailed')) throw new Error('refused pin was silent: ' + text.slice(-300))
+})
+
+check('binds native session context menus with the clicked row target', () => {
+  storage.clear()
+  const seen = []
+  const app = mount(makeServices(), {
+    useContextMenu: () => ({
+      getTriggerProps(target, handlers) {
+        seen.push(target)
+        return {
+          ...(handlers || {}),
+          'data-ctx-kind': target && target.kind,
+          'data-ctx-id': target && target.value ? target.value.sessionId : null,
+        }
+      },
+    }),
+  })
+  const root = findSessionRow(app, 'root session')
+  if (root.props['data-ctx-kind'] !== 'session' || root.props['data-ctx-id'] !== 's1') {
+    throw new Error('session row did not receive the native context-menu trigger: ' + JSON.stringify(root.props))
+  }
+  if (typeof root.props.onKeyDown !== 'function' || typeof root.props.onContextMenu !== 'function') {
+    throw new Error('native context-menu trigger dropped the row handlers')
+  }
+  if (!seen.some((target) => target && target.kind === 'session' && target.value && target.value.sessionId === 's1' && target.value.displayTitle === 'root session')) {
+    throw new Error('native context-menu target is wrong: ' + JSON.stringify(seen))
+  }
+
+  clickNode(findBy(app.renderTree(), (node) => hasClass(node, 'psx-ghost') && collectText(node).join('').includes('showArchived')), 'show archived')
+  const archived = findSessionRow(app, 'archived session')
+  if (archived.props['data-ctx-kind'] !== 'session' || archived.props['data-ctx-id'] !== 's3') {
+    throw new Error('archived session row lost the native context-menu trigger')
+  }
+})
+
+await acheck('permission gating hides denied session, workspace and global actions', async () => {
+  storage.clear()
+  const services = makeServices()
+  services.remoteAccess = makeRemoteAccess({
+    deny: [
+      'session:s1:workspace/unpinSession',
+      'session:s2:workspace/pinSession',
+      'session:s2:workspace/archiveSession',
+      'session:s2:session/rename',
+      'session:s2:session/fork',
+      'workspace:w-code:workspace/delete',
+      'workspace:w-root:session/create',
+      'global::directoryPicker/pick',
+      'global::desktopFiles/open',
+    ],
+  })
+  services.uiWorkspace.pickDirectory = async () => ''
+  services.workspaces.create = async () => ({})
+  services.workspaces.delete = async () => true
+  services.remote = {
+    desktopFiles: {
+      canOpen: async () => ({ ok: true, value: true }),
+      open: async () => ({ ok: true, value: { opened: true } }),
+    },
+  }
+  const app = mount(services)
+  app.renderTree()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  const rootRow = findSessionRow(app, 'root session')
+  const unpin = findAll(rootRow, (node) => hasExactClass(node, 'psx-icon-btn'))
+    .find((node) => node.props.title === 'unpin' || node.props.title === 'pin')
+  if (unpin) throw new Error('unpin control rendered without workspace/unpinSession')
+  if (findAll(rootRow, (node) => hasClass(node, 'psx-pin-mark')).length !== 1) {
+    throw new Error('static pin marker disappeared with the unpin action')
+  }
+
+  const codeRow = findSessionRow(app, 'code session')
+  clickNode(findAll(codeRow, (node) => hasExactClass(node, 'psx-icon-btn')).find((node) => node.props.title === 'more'), 'row menu')
+  const rowMenu = findBy(app.renderTree(), (node) => hasClass(node, 'psx-rowmenu'))
+  if (!rowMenu) throw new Error('row menu did not open')
+  const labels = menuLabels(rowMenu)
+  for (const hidden of ['pin', 'unpin', 'rename', 'fork', 'archive']) {
+    if (labels.includes(hidden)) throw new Error('denied session action still in the row menu: ' + hidden + ' -> ' + JSON.stringify(labels))
+  }
+  for (const local of ['copyId', 'scopeSessionAssign', 'moveUp', 'moveDown']) {
+    if (!labels.includes(local)) throw new Error('local action disappeared with denied Host actions: ' + local + ' -> ' + JSON.stringify(labels))
+  }
+
+  clickNode(findBy(app.renderTree(), (node) => hasClass(node, 'psx-manage')), 'project menu')
+  const projectMenu = findBy(app.renderTree(), (node) => hasClass(node, 'psx-projectmenu'))
+  if (!projectMenu) throw new Error('project menu did not open')
+  const projectLabels = menuLabels(projectMenu)
+  for (const hidden of ['addProject', 'scopeRemove', 'scopeReveal']) {
+    if (projectLabels.includes(hidden)) throw new Error('denied project action still in the menu: ' + hidden + ' -> ' + JSON.stringify(projectLabels))
+  }
+  if (!projectLabels.includes('scopeTitle') || !projectLabels.includes('diagnosticsOpen')) {
+    throw new Error('local project actions disappeared with denied Host actions: ' + JSON.stringify(projectLabels))
+  }
+
+  const headerNew = findBy(app.renderTree(), (node) => hasClass(node, 'psx-newinline'))
+  const footerNew = findBy(app.renderTree(), (node) => hasExactClass(node, 'psx-new'))
+  if (headerNew) throw new Error('duplicate new-session control is still in the header')
+  if (!footerNew || !footerNew.props.disabled) throw new Error('new-session control stayed enabled without session/create')
+  if (footerNew.props.title !== 'newSessionDenied') throw new Error('wrong disabled tooltip: ' + footerNew.props.title)
+})
+
+check('a grouped project without a primary workspace can still create a session', () => {
+  storage.clear()
+  const services = makeServices({ current: 's2' })
+  const snapshot = services.workspaces.list.getSnapshot()
+  // Drop the workspace that sits at the group root so "demo" has members but no
+  // primaryWorkspaceId (the shape of code/project-* project trees in practice).
+  snapshot.items = snapshot.items.filter((item) => item.workspaceId !== 'w-root')
+  services.sessions.list.getSnapshot().ids = services.sessions.list.getSnapshot().ids.filter((id) => id !== 's1')
+  delete services.sessions.list.getSnapshot().byId.s1
+  const started = []
+  services.uiWorkspace.startSession = (id) => { started.push(id) }
+  const app = mount(services)
+  app.renderTree()
+  const newButton = findBy(app.renderTree(), (node) => hasExactClass(node, 'psx-new'))
+  if (!newButton) throw new Error('the footer new-session button is missing')
+  if (newButton.props.disabled) throw new Error('new-session button disabled for a grouped project: ' + newButton.props.title)
+  if (newButton.props.title !== 'newSession') throw new Error('new-session tooltip is misleading: ' + newButton.props.title)
+  if (findBy(app.renderTree(), (node) => hasClass(node, 'psx-newinline'))) throw new Error('header plus duplicates the footer button')
+  clickNode(newButton, 'new session')
+  if (started.length !== 1 || started[0] !== 'w-code') throw new Error('new session did not use the project member workspace: ' + JSON.stringify(started))
 })
 
 if (failures.length > 0) {

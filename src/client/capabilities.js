@@ -56,7 +56,14 @@ function clientCapabilities({ services, props, desktopFiles }) {
     addProject: typeof uiWorkspace.pickDirectory === 'function' && typeof workspaces.create === 'function',
     editProject: typeof uiWorkspace.editProject === 'function',
     revealFolder: Boolean(desktopFiles && typeof desktopFiles.open === 'function'),
-    accessHooks: Boolean(props && typeof props.useSessionAccess === 'function'),
+    accessHooks: Boolean(
+      (props && (
+        typeof props.useSessionAccess === 'function'
+        || typeof props.useWorkspaceAccess === 'function'
+        || typeof props.useRemoteAccess === 'function'
+      ))
+      || (services && services.remoteAccess && typeof services.remoteAccess.source === 'function'),
+    ),
     statusHook: Boolean(props && typeof props.useSessionStatus === 'function'),
     portal: Boolean(props && typeof props.useDocumentPortal === 'function'),
   }

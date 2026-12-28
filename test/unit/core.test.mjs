@@ -351,6 +351,30 @@ test('diagnostics aggregates issue codes without storing raw values and redacts 
   assert.equal(JSON.stringify(report).includes('D:\\'), false)
 })
 
+test('diagnostics setters ignore identical patches so renders do not loop', () => {
+  const store = diagnostics.createDiagnosticsStore({ version: '9.9.9' })
+  let emits = 0
+  store.subscribe(() => { emits += 1 })
+  store.setLifecycle({ mounted: true })
+  assert.equal(emits, 1)
+  store.setLifecycle({ mounted: true })
+  assert.equal(emits, 1)
+  store.setLifecycle({ capabilities: { search: true } })
+  assert.equal(emits, 2)
+  store.setLifecycle({ capabilities: { search: true } })
+  assert.equal(emits, 2)
+  store.setLifecycle({ capabilities: { search: false } })
+  assert.equal(emits, 3)
+  store.setInfo({ dshVersion: '0.4.0-rc.1' })
+  store.setInfo({ dshVersion: '0.4.0-rc.1' })
+  assert.equal(emits, 4)
+  store.setStorage({ available: true, counts: { favorites: 2 }, issues: 0 })
+  store.setStorage({ available: true, counts: { favorites: 2 }, issues: 0 })
+  assert.equal(emits, 5)
+  store.setStorage({ available: true, counts: { favorites: 3 }, issues: 0 })
+  assert.equal(emits, 6)
+})
+
 test('drag geometry picks a stable insertion point by row midpoint and reports edge scrolling', () => {
   const rows = [
     { id: 'a', top: 0, bottom: 32 },

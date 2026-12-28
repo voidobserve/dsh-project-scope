@@ -1,7 +1,7 @@
 'use strict'
 
 // The client cannot read package.json at runtime; check-release keeps this in sync.
-const VERSION = '0.8.1'
+const VERSION = '0.9.0'
 const PACKAGE_NAME = 'dsh-project-scope'
 const DSH_RANGE = '^0.4.0-rc.1'
 const BACKUP_SCHEMA = 'dsh-project-scope/backup@1'

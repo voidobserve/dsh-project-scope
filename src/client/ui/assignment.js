@@ -53,7 +53,7 @@ function renderMember(c, project, member) {
     h('div', { className: 'psx-scope-member' },
       h('span', { className: 'psx-scope-path', title: member.path }, member.path ? shortPath(member.path) : ''),
       h('span', { className: 'psx-scope-member-actions' },
-        c.hasEditProject
+        c.canEditWorkspace(member.id)
           ? h('button', {
               type: 'button',
               className: 'psx-icon-btn',
@@ -117,7 +117,7 @@ function renderProjectGroup(c, project) {
                 onClick: () => c.revealPath(project.path),
               }, icons.folder())
             : null,
-          c.hasRemoveProject
+          c.canRemoveProject(project)
             ? h('button', {
                 type: 'button',
                 className: 'psx-icon-btn',

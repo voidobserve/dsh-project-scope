@@ -13,6 +13,25 @@ const EMPTY_CAPABILITIES = {
   portal: false,
 }
 
+function sameCapabilities(left, right) {
+  const keys = new Set([
+    ...Object.keys(EMPTY_CAPABILITIES),
+    ...Object.keys(left || {}),
+    ...Object.keys(right || {}),
+  ])
+  for (const key of keys) {
+    if ((left || {})[key] !== (right || {})[key]) return false
+  }
+  return true
+}
+
+function sameCounts(left, right) {
+  if (left === right) return true
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false
+  const keys = Object.keys(left)
+  return keys.length === Object.keys(right).length && keys.every((key) => left[key] === right[key])
+}
+
 function aggregateIssues(events) {
   const byCode = new Map()
   for (const event of events) {
@@ -79,17 +98,31 @@ function createDiagnosticsStore(options = {}) {
       if (patch.capabilities && typeof patch.capabilities === 'object') {
         next.capabilities = { ...state.lifecycle.capabilities, ...patch.capabilities }
       }
+      if (next.applyStarted === state.lifecycle.applyStarted
+        && next.slotRegistered === state.lifecycle.slotRegistered
+        && next.mounted === state.lifecycle.mounted
+        && sameCapabilities(next.capabilities, state.lifecycle.capabilities)) {
+        return
+      }
       state = { ...state, lifecycle: next }
       emit()
     },
     setInfo(patch) {
       if (!patch || typeof patch !== 'object') return
-      state = { ...state, info: { ...state.info, ...patch } }
+      const next = { ...state.info, ...patch }
+      if (next.dshVersion === state.info.dshVersion && next.enginesDsh === state.info.enginesDsh) return
+      state = { ...state, info: next }
       emit()
     },
     setStorage(patch) {
       if (!patch || typeof patch !== 'object') return
-      state = { ...state, storage: { ...state.storage, ...patch } }
+      const next = { ...state.storage, ...patch }
+      if (next.available === state.storage.available
+        && next.issues === state.storage.issues
+        && sameCounts(next.counts, state.storage.counts)) {
+        return
+      }
+      state = { ...state, storage: next }
       emit()
     },
     report() {

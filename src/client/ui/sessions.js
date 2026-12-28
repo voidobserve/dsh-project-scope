@@ -60,14 +60,15 @@ function renderSessionToolbar(c) {
 
 function searchRow(c, item, group) {
   const row = item.row
+  const trigger = c.sessionTriggerProps(row, { onKeyDown: (event) => c.onRowKeyDown(event, row) })
   return h('div', {
     key: group + ':' + row.id,
     role: 'listitem',
     className: 'psx-row psx-search-row',
     tabIndex: 0,
     title: c.sessionTitle(row),
+    ...trigger,
     onClick: (event) => c.onRowClick(event, row),
-    onKeyDown: (event) => c.onRowKeyDown(event, row),
   },
   h('span', { className: 'psx-search-badge', 'aria-hidden': true }, icons.search()),
   h('span', { className: 'psx-search-main' },
@@ -92,6 +93,7 @@ function renderSearchArea(c) {
   if (search.loading) notes.push(h('div', { key: 'loading', className: 'psx-search-note' }, t('searchSearching')))
   if (search.error) notes.push(h('div', { key: 'error', className: 'psx-search-note psx-search-warn' }, t('searchFailed')))
   else if (!search.supported) notes.push(h('div', { key: 'unsupported', className: 'psx-search-note' }, t('searchUnavailable')))
+  else if (!search.hostAllowed) notes.push(h('div', { key: 'permission', className: 'psx-search-note' }, t('searchPermissionDenied')))
   if (blocks.length === 0 && notes.length === 0) {
     blocks.push(h('div', { key: 'empty', className: 'psx-empty' }, t('searchNoResults')))
   }
@@ -142,6 +144,40 @@ function renderSessionRows(c) {
     const canDrag = c.sessionDragEnabled && !row.blank && !archived && (tier === 'pinned' || tier === 'ordinary')
     const dragging = Boolean(c.drag && c.drag.kind === 'session' && c.drag.id === row.id)
     const dropping = c.drag && c.drag.kind === 'session' && c.drag.target && c.drag.target.id === row.id
+    const trigger = c.sessionTriggerProps(row, { onKeyDown: (event) => c.onRowKeyDown(event, row) })
+    const actions = []
+    if (archived) {
+      if (c.canArchiveRow(row)) {
+        actions.push(h('button', {
+          key: 'unarchive',
+          type: 'button',
+          className: 'psx-icon-btn',
+          title: t('unarchive'),
+          'aria-label': t('unarchive'),
+          onClick: () => c.unarchiveRow(row),
+        }, icons.unarchive()))
+      }
+    } else {
+      if (c.canPinRow(row)) {
+        actions.push(h('button', {
+          key: 'pin',
+          type: 'button',
+          className: 'psx-icon-btn',
+          title: pinned ? t('unpin') : t('pin'),
+          'aria-label': pinned ? t('unpin') : t('pin'),
+          onClick: () => c.togglePin(row),
+        }, icons.pin(pinned)))
+      }
+      actions.push(h('button', {
+        key: 'more',
+        type: 'button',
+        className: 'psx-icon-btn',
+        title: t('more'),
+        'aria-label': t('more'),
+        'aria-haspopup': 'menu',
+        onClick: (event) => c.openRowMenu(event, row),
+      }, icons.more()))
+    }
     return h('div', {
       key: row.id,
       role: 'listitem',
@@ -158,9 +194,9 @@ function renderSessionRows(c) {
       tabIndex: 0,
       title: c.sessionTitle(row),
       'aria-keyshortcuts': canDrag ? 'Alt+ArrowUp Alt+ArrowDown' : undefined,
+      ...trigger,
       onClick: (event) => c.onRowClick(event, row),
       onDoubleClick: (event) => c.onRowDoubleClick(event, row),
-      onKeyDown: (event) => c.onRowKeyDown(event, row),
     },
     canDrag
       ? h('span', {
@@ -178,24 +214,9 @@ function renderSessionRows(c) {
     pinned ? h('span', { className: 'psx-pin-mark' }, icons.pin(true)) : null,
     h('span', { className: 'psx-title' }, c.sessionTitle(row)),
     h('span', { className: 'psx-time' }, c.relativeTime(row)),
-    h('div', { className: 'psx-actions', onClick: (event) => event.stopPropagation() },
-      archived
-        ? null
-        : h('button', {
-            type: 'button',
-            className: 'psx-icon-btn',
-            title: pinned ? t('unpin') : t('pin'),
-            'aria-label': pinned ? t('unpin') : t('pin'),
-            onClick: () => c.togglePin(row),
-          }, icons.pin(pinned)),
-      h('button', {
-        type: 'button',
-        className: 'psx-icon-btn',
-        title: archived ? t('unarchive') : t('more'),
-        'aria-label': archived ? t('unarchive') : t('more'),
-        'aria-haspopup': archived ? undefined : 'menu',
-        onClick: (event) => (archived ? c.unarchiveRow(row) : c.openRowMenu(event, row)),
-      }, archived ? icons.unarchive() : icons.more())))
+    actions.length > 0
+      ? h('div', { key: 'actions', className: 'psx-actions', onClick: (event) => event.stopPropagation() }, actions)
+      : null)
   })
 }
 
@@ -212,7 +233,7 @@ function renderSessionArea(c) {
                 className: 'psx-btn psx-btn-primary',
                 onClick: c.addProject,
               }, icons.plus(), h('span', null, t('addProject')))
-            : h('p', { className: 'psx-empty-hint' }, t('addProjectUnsupported')))
+            : h('p', { className: 'psx-empty-hint' }, t(c.addProjectSupported ? 'addProjectDenied' : 'addProjectUnsupported')))
         : null,
       h('button', {
         type: 'button',

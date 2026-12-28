@@ -22,7 +22,6 @@ function portalStyle(c, position) {
 function renderHeader(c) {
   const t = c.t
   const selected = c.selected
-  const canNew = Boolean(selected && selected.primaryWorkspaceId)
   const canManage = Boolean(selected && !selected.isUngrouped)
 
   const switcher = c.renamingHeader
@@ -64,14 +63,6 @@ function renderHeader(c) {
     switcher,
     h('button', {
       type: 'button',
-      className: 'psx-icon-btn psx-newinline',
-      title: canNew ? t('newSession') : t('noSessions'),
-      'aria-label': t('newSession'),
-      disabled: !canNew,
-      onClick: c.newSession,
-    }, icons.plus()),
-    h('button', {
-      type: 'button',
       className: 'psx-icon-btn psx-manage',
       title: t('scopeTitle'),
       'aria-label': t('scopeTitle'),
@@ -102,15 +93,16 @@ function renderProjectMenu(c) {
 
   items.push(item('rename', t('scopeRename'), () => c.startHeaderRename()))
   if (c.mergeTargets.length > 0) items.push(item('merge', t('scopeMerge'), () => c.openMergeSelected()))
-  if (c.hasEditProject && selected.primaryWorkspaceId) {
+  const workspaceId = c.projectWorkspaceId(selected)
+  if (workspaceId && c.canEditWorkspace(workspaceId)) {
     items.push(item('folders', t('editProject'), () => c.editSelectedWorkspace()))
   }
   items.push(item('assignment', t('scopeTitle'), () => c.openAssignment()))
-  items.push(item('add', t('addProject'), () => c.addProject()))
+  if (c.hasAddProject) items.push(item('add', t('addProject'), () => c.addProject()))
   items.push(item('diagnostics', t('diagnosticsOpen'), () => c.openDiagnostics()))
   items.push(h('div', { key: 'sep1', className: 'psx-menu-sep' }))
   if (c.canReveal) items.push(item('reveal', t('scopeReveal'), () => c.revealSelected()))
-  if (c.hasRemoveProject) items.push(item('remove', t('scopeRemove'), () => c.removeProject(selected)))
+  if (c.canRemoveProject(selected)) items.push(item('remove', t('scopeRemove'), () => c.removeProject(selected)))
   if (c.hasCustomTitle(selected)) items.push(item('resetTitle', t('scopeResetTitle'), () => c.resetProjectTitle(selected)))
 
   const portaled = Boolean(c.portal && c.projectMenuPos)
@@ -249,14 +241,16 @@ function renderProjectListMenu(c) {
         c.toggleProjectSort()
       },
     }, icons.sort(), h('span', null, t('sortLabel') + ': ' + (c.projectSortMode === 'manual' ? t('sortManual') : t('sortRecent')))),
-    h('button', {
-      type: 'button',
-      className: 'psx-ghost',
-      onClick: (event) => {
-        event.stopPropagation()
-        c.addProject()
-      },
-    }, t('addProject')),
+    c.hasAddProject
+      ? h('button', {
+          type: 'button',
+          className: 'psx-ghost',
+          onClick: (event) => {
+            event.stopPropagation()
+            c.addProject()
+          },
+        }, t('addProject'))
+      : null,
     h('button', {
       type: 'button',
       className: 'psx-ghost',

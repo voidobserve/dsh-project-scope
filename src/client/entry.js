@@ -9,7 +9,7 @@ const { VERSION, DSH_RANGE } = require('../core/version.js')
 const { en, zh } = require('./i18n/index.js')
 
 const NS = 'projectScope'
-const inject = ['slots', 'locale', 'sessions', 'workspaces', 'uiWorkspace', 'connection']
+const inject = ['slots', 'locale', 'sessions', 'workspaces', 'uiWorkspace', 'connection', 'remoteAccess']
 
 function apply(ctx) {
   const diagnostics = createDiagnosticsStore({ version: VERSION, enginesDsh: DSH_RANGE })
