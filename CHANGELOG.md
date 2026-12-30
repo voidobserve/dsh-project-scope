@@ -6,6 +6,9 @@
 
 ## 未发布
 
+### 修复
+- 测试脚本改为显式列出 `test/unit/*.test.mjs` 文件：Node 24 不再接受 `node --test test/unit` 的目录参数，之前的写法会让 GitHub Actions 在测试启动阶段直接失败；Node 18 本地行为不变。
+
 ## 0.9.0 — 2026-12-28
 
 ### 新增

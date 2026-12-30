@@ -16,7 +16,7 @@
 ## 本次实际执行（0.9.0）
 
 - 构建：`npm run build`（源码模块 → 单文件 `client.js`；版本常量 0.9.0）。
-- 单元/集成：`node --test test/unit`，**53 项通过**（core、drag、host、bridge、access；新增 access 权限测试与诊断去重测试）。
+- 单元/集成：`npm test` 中的 `node --test`（显式列出 5 个 `test/unit/*.test.mjs`），**53 项通过**（core、drag、host、bridge、access；新增 access 权限测试与诊断去重测试）。
 - 渲染/交互 smoke：`node test/render-smoke.mjs`，**37 个场景通过**（最小 React stub + 假 DSH 服务；新增原生会话右键、权限拒绝隐藏/禁用、聚合工程新建会话场景）。
 - 发布检查：`npm run check` **54/54** 通过；`npm run doctor` 通过；`npm pack --dry-run` 清单正常（26 个文件，含 `client.js`、`src/host`、文档、locale、CHANGELOG）。
 - 运行时：`plugin_manager` 停用再启用后返回 `application: applied`；`sidebar.workspaces` 仍由 `project-scope` 占用且 active；`project_scope_doctor` 可由 Agent 调用并返回 `status: "ok"`、`client.connected: true`。

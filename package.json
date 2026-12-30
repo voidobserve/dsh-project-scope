@@ -34,7 +34,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "pretest": "node scripts/build.mjs",
-    "test": "node --test test/unit && node test/render-smoke.mjs",
+    "test": "node --test test/unit/access.test.mjs test/unit/bridge.test.mjs test/unit/core.test.mjs test/unit/drag.test.mjs test/unit/host.test.mjs && node test/render-smoke.mjs",
     "check": "node scripts/check-release.mjs",
     "doctor": "node scripts/doctor.mjs"
   },
